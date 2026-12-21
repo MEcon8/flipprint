@@ -118,6 +118,8 @@ _APP_TK_BASE = TkinterDnD.Tk if DND_OK else tk.Tk
 APP_NAME = "文件旋转打印"
 APP_AUTHOR = "005542"
 APP_VERSION = "4.9"
+# v4.9：GitHub 自动更新配置（Releases 仓库，tag 形如 v4.10）
+GITHUB_REPO = "MEcon8/flipprint"
 MENU_KEY_NAME = "PDFBatchPrint"          # 注册表中的右键菜单项键名
 MENU_LABEL = "文件旋转打印"                # 右键菜单显示文字
 CONFIG_DIR_NAME = "文件旋转打印"
@@ -276,6 +278,85 @@ def _start_single_instance(paths: list, port_base: int = None):
 # ===========================================================================
 # 通用工具
 # ===========================================================================
+# ================= GitHub 自动更新（v4.9） =================
+
+def version_tuple(text) -> tuple:
+    """把 'v4.10' / '4.9' 这类版本号解析成可比较的数字元组。"""
+    nums = re.findall(r"\d+", str(text or ""))
+    return tuple(int(n) for n in nums) if nums else (0,)
+
+
+def fetch_latest_release(timeout=10):
+    """请求 GitHub Releases latest API。
+
+    返回 (tag_name, exe_download_url, release_body)；没有 exe 资产时
+    exe_download_url 为空字符串。失败抛出异常，由调用方提示用户。
+    """
+    import urllib.request
+    url = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "flipprint-updater",
+        "Accept": "application/vnd.github+json",
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    tag = str(data.get("tag_name") or "").strip()
+    body = str(data.get("body") or "").strip()
+    download_url = ""
+    for asset in data.get("assets") or []:
+        name = str(asset.get("name") or "")
+        if name.lower().endswith(".exe"):
+            download_url = str(asset.get("browser_download_url") or "")
+            break
+    return tag, download_url, body
+
+
+def download_file_to(url, dest_path, progress_cb=None, timeout=30):
+    """流式下载文件；progress_cb(已下载字节, 总字节) 用于进度回调。"""
+    import urllib.request
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "flipprint-updater",
+        "Accept": "application/octet-stream",
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        total = int(resp.headers.get("Content-Length") or 0)
+        done = 0
+        with open(dest_path, "wb") as fh:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                fh.write(chunk)
+                done += len(chunk)
+                if progress_cb:
+                    progress_cb(done, total)
+    return done
+
+
+def write_update_bat(bat_path, wait_pid, new_exe, target_exe):
+    """生成替换脚本：等当前进程退出后，用新 exe 覆盖旧 exe 并重启。
+
+    注意：bat 内容含中文路径，必须按系统 ANSI 代码页（mbcs）写入，
+    否则 cmd 解析会乱码。bat 中一律用相对路径，避免转义问题。
+    """
+    lines = [
+        "@echo off",
+        ":waitloop",
+        'tasklist /FI "PID eq %d" | find "%d" >nul 2>&1' % (wait_pid, wait_pid),
+        "if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto waitloop)",
+        'move /y "%s" "%s" >nul 2>&1 || goto waitloop2' % (new_exe, target_exe),
+        'goto done',
+        ':waitloop2',
+        "timeout /t 2 /nobreak >nul",
+        'move /y "%s" "%s"' % (new_exe, target_exe),
+        ':done',
+        'start "" "%s"' % target_exe,
+        "del /q \"%~f0\"",
+    ]
+    with open(bat_path, "w", encoding="mbcs") as fh:
+        fh.write("\r\n".join(lines) + "\r\n")
+
+
 def is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
 
@@ -3043,6 +3124,9 @@ class App(_APP_TK_BASE):
                      "（pip install tkinterdnd2）。")
 
         self.after(600, self._check_resume_prompt)
+        # v4.9：exe 启动后静默检查一次 GitHub 更新（只在发现新版本时弹窗）
+        if is_frozen():
+            self.after(3000, lambda: self.check_update(interactive=False))
 
     def _refresh_registered_menu(self):
         if not menu_registered():
@@ -3133,6 +3217,7 @@ class App(_APP_TK_BASE):
                                command=self.open_watch_dialog)
         tools_menu.add_separator()
         tools_menu.add_command(label="环境自检", command=self.show_selftest)
+        tools_menu.add_command(label="检查更新…", command=self.check_update)
         tools_menu.add_command(label="使用说明", command=self.show_help)
         tools_menu.add_separator()
         # v4.9：注册/卸载右键菜单从执行区收进工具菜单，标签随状态切换
@@ -8010,6 +8095,103 @@ class App(_APP_TK_BASE):
         txt.insert("end", HELP_TEXT)
         txt.config(state="disabled")
         ttk.Button(win, text="关闭", command=win.destroy).pack(pady=(0, 8))
+
+    # ---------------- GitHub 自动更新（v4.9） ----------------
+    def check_update(self, interactive=True):
+        """检查 GitHub Release 是否有新版本。耗时操作放后台线程。"""
+        if not is_frozen():
+            if interactive:
+                messagebox.showinfo(
+                    APP_NAME, "当前以脚本方式运行，更新功能仅对打包后的 exe 生效。")
+            return
+        self.log("正在检查更新…")
+
+        def worker():
+            try:
+                tag, url, body = fetch_latest_release()
+            except Exception as exc:
+                if interactive:
+                    self.after(0, lambda: messagebox.showerror(
+                        APP_NAME, "检查更新失败（请确认网络/代理）：%s" % exc))
+                self.log("检查更新失败：%s" % exc, "err")
+                return
+            latest_v = version_tuple(tag)
+            local_v = version_tuple(APP_VERSION)
+            if latest_v <= local_v:
+                self.log("已是最新版本（%s）。" % APP_VERSION, "ok")
+                if interactive:
+                    self.after(0, lambda: messagebox.showinfo(
+                        APP_NAME, "当前已是最新版本 v%s。" % APP_VERSION))
+                return
+            note = (body[:200] + "…") if len(body) > 200 else body
+            self.after(0, lambda: self._offer_update(tag, url, note))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _offer_update(self, tag, url, note):
+        if not url:
+            # Release 里没有 exe 资产，引导用户手动下载
+            if messagebox.askyesno(
+                    APP_NAME,
+                    "发现新版本 %s（当前 v%s）。\n\n%s\n\n"
+                    "Release 中没有可直接更新的 exe 附件，是否打开 Release 页面手动下载？"
+                    % (tag, APP_VERSION, note)):
+                os.startfile("https://github.com/%s/releases/latest" % GITHUB_REPO)
+            return
+        if messagebox.askyesno(
+                APP_NAME,
+                "发现新版本 %s（当前 v%s）。\n\n更新说明：\n%s\n\n"
+                "是否下载并应用更新？\n（下载完成后程序将自动重启）"
+                % (tag, APP_VERSION, note)):
+            self.log("开始下载新版本 %s …" % tag)
+            threading.Thread(
+                target=self._download_update_worker, args=(url, tag),
+                daemon=True).start()
+
+    def _download_update_worker(self, url, tag):
+        try:
+            exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+            new_exe = os.path.join(exe_dir, "_update_new.exe")
+            bat_path = os.path.join(exe_dir, "_apply_update.bat")
+            last_report = [0]
+
+            def progress(done, total):
+                # 每下载 2MB 向日志写一条进度，避免刷屏
+                if done - last_report[0] >= 2 * 1024 * 1024 or \
+                        (total and done >= total):
+                    last_report[0] = done
+                    if total:
+                        pct = done * 100.0 / total
+                        self.log("下载进度：%.1f%%（%.1f/%.1f MB）"
+                                 % (pct, done / 1048576, total / 1048576))
+                    else:
+                        self.log("已下载 %.1f MB" % (done / 1048576))
+
+            download_file_to(url, new_exe, progress)
+            self.log("下载完成，正在准备自动更新…", "ok")
+            write_update_bat(bat_path, os.getpid(), "_update_new.exe",
+                             os.path.basename(sys.executable))
+            # 用 cmd 启动替换脚本（独立进程，主程序退出后它继续执行）
+            subprocess.Popen(
+                ["cmd", "/c", os.path.basename(bat_path)],
+                cwd=exe_dir, creationflags=subprocess.CREATE_NO_WINDOW
+                if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
+                close_fds=True)
+            self.log("程序即将退出并应用更新，请稍候…", "ok")
+            self.after(0, self._quit_for_update)
+        except Exception as exc:
+            err = str(exc)
+            self.after(0, lambda: messagebox.showerror(
+                APP_NAME, "下载更新失败：%s\n\n可到 Release 页面手动下载：\n"
+                "https://github.com/%s/releases/latest" % (err, GITHUB_REPO)))
+            self.log("下载更新失败：%s" % err, "err")
+
+    def _quit_for_update(self):
+        try:
+            self._on_close()
+        except Exception:
+            pass
+        self.destroy()
 
     def toggle_menu(self):
         if menu_registered():
