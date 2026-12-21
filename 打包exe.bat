@@ -53,6 +53,18 @@ if errorlevel 1 (
     )
 )
 
+:: 检查拖拽依赖是否安装
+python -c "import tkinterdnd2" >nul 2>&1
+if errorlevel 1 (
+    echo [提示] 拖拽组件未安装，正在安装...
+    pip install tkinterdnd2
+    if errorlevel 1 (
+        echo [错误] 拖拽组件安装失败
+        pause
+        exit /b 1
+    )
+)
+
 echo [信息] 开始打包...
 echo.
 
