@@ -6,13 +6,18 @@
 或直接用同目录下的「打包exe.bat」。
 """
 
+from PyInstaller.utils.hooks import collect_data_files
+
 block_cipher = None
 
 a = Analysis(
     ['pdf_batch_printer.py'],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=[
+        # v4.9：tkinterdnd2 的 tkdnd 原生库需随包分发，拖拽功能才能工作
+        *collect_data_files('tkinterdnd2'),
+    ],
     hiddenimports=[
         # pypdf 的部分子模块为动态导入，显式声明避免打包遗漏
         'pypdf',
@@ -36,6 +41,8 @@ a = Analysis(
         'win32ui',
         # pywin32 为可选依赖，存在则一并打入（用于枚举打印机）
         'win32print',
+        # v4.9：拖拽添加文件（tkinterdnd2，缺失时程序自动降级为无拖拽）
+        'tkinterdnd2',
     ],
     hookspath=[],
     hooksconfig={},
