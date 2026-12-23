@@ -119,7 +119,7 @@ _APP_TK_BASE = TkinterDnD.Tk if DND_OK else tk.Tk
 
 APP_NAME = "文件旋转打印"
 APP_AUTHOR = "005542"
-APP_VERSION = "5.4"
+APP_VERSION = "5.5"
 
 # ---------------------------------------------------------------------------
 # 在线更新（GitHub Releases）
@@ -1850,6 +1850,119 @@ COVER_NONE, COVER_BY_FOLDER, COVER_BY_FILE = COVER_CHOICES
 SCALE_CHOICES = ("适应页面（默认）", "实际大小", "自定义缩放")
 SCALE_FIT, SCALE_ACTUAL, SCALE_CUSTOM = SCALE_CHOICES
 
+# ---------------------------------------------------------------------------
+# v5.5 封面模板（可编辑）
+# ---------------------------------------------------------------------------
+COVER_TPL_FOLDER, COVER_TPL_FILE = "folder", "file"
+COVER_TPL_KIND_NAME = {COVER_TPL_FOLDER: "文件夹封面", COVER_TPL_FILE: "文件封面"}
+
+# 可用变量：(占位符, 说明, 适用模板)。打印时把占位符替换成实际值。
+COVER_TOKENS = (
+    ("{文件夹名称}", "文件夹的末级名称（如 01_综合管理部）", COVER_TPL_FOLDER),
+    ("{完整路径}", "文件夹的完整路径（过长会自动换行，不再截断）", COVER_TPL_FOLDER),
+    ("{文件夹内文件数}", "该文件夹下的文件个数", COVER_TPL_FOLDER),
+    ("{文件名}", "当前文件的完整文件名（含扩展名）", COVER_TPL_FILE),
+    ("{文件主名}", "当前文件去掉扩展名后的名称", COVER_TPL_FILE),
+    ("{来源文件夹}", "当前文件所在文件夹的完整路径", COVER_TPL_FILE),
+    ("{来源文件夹名称}", "当前文件所在文件夹的末级名称", COVER_TPL_FILE),
+    ("{序号}", "该文件在打印队列中的序号", COVER_TPL_FILE),
+    ("{页码范围}", "该文件的打印页码范围", COVER_TPL_FILE),
+    ("{份数}", "该文件的打印份数", COVER_TPL_FILE),
+    ("{单双页}", "该文件的单双页设置", COVER_TPL_FILE),
+    # 两类模板通用
+    ("{打印时间}", "生成封面的时间（年-月-日 时:分）", ""),
+    ("{总文件数}", "整个打印队列的文件总数", ""),
+)
+
+
+def cover_token_names(kind=None):
+    """列出可用变量名；kind 为 None 时返回全部。"""
+    return [name for name, _desc, only in COVER_TOKENS
+            if not only or only == kind or kind is None]
+
+
+def cover_token_help(kind=None):
+    """[(变量, 说明)] —— 供模板编辑窗口展示。"""
+    return [(name, desc) for name, desc, only in COVER_TOKENS
+            if not only or only == kind or kind is None]
+
+
+def default_cover_template(kind):
+    """内置默认模板：与 v5.4 之前硬编码的封面文字保持一致。"""
+    if kind == COVER_TPL_FOLDER:
+        return {"title": "{文件夹名称}",
+                "lines": ["文件夹：{完整路径}",
+                          "本组共 {文件夹内文件数} 个文件",
+                          "打印时间：{打印时间}"]}
+    return {"title": "{文件名}",
+            "lines": ["来源文件夹：{来源文件夹}",
+                      "队列序号：第 {序号} 个文件",
+                      "页码范围：{页码范围} ｜ 份数：{份数} ｜ 单双页：{单双页}"]}
+
+
+def normalize_cover_template(tpl, kind):
+    """把配置文件里的模板规整成 {title, lines}；非法值退回默认模板。"""
+    default = default_cover_template(kind)
+    if not isinstance(tpl, dict):
+        return default
+    title = tpl.get("title")
+    lines = tpl.get("lines")
+    if not isinstance(title, str) or not isinstance(lines, (list, tuple)):
+        return default
+    clean = [str(x) for x in lines]
+    return {"title": title, "lines": clean}
+
+
+def cover_template_is_default(tpl, kind):
+    try:
+        return normalize_cover_template(tpl, kind) == default_cover_template(kind)
+    except Exception:
+        return True
+
+
+def render_cover_template(tpl, values):
+    """把模板里的 {变量} 替换为实际值，返回 (标题, [正文行])。
+
+    · 未识别的占位符原样保留，方便用户自己发现拼写错误；
+    · 替换后为空或只含空白的正文行会被丢弃，避免封面上出现空行。
+    """
+    tpl = normalize_cover_template(tpl, COVER_TPL_FOLDER)
+
+    def sub(text):
+        out = str(text or "")
+        for key, val in (values or {}).items():
+            if key in out:
+                out = out.replace(key, str(val))
+        return out
+
+    title = sub(tpl.get("title", ""))
+    lines = []
+    for line in tpl.get("lines") or []:
+        text = sub(line)
+        if text.strip():
+            lines.append(text)
+    return title, lines
+
+
+def sample_cover_values(kind):
+    """模板编辑窗口预览用的样例数据。"""
+    if kind == COVER_TPL_FOLDER:
+        return {"{文件夹名称}": "01_综合管理部",
+                "{完整路径}": r"D:\运达风电\2026年新员工培训\综合管理部\批量打印资料",
+                "{文件夹内文件数}": "12",
+                "{打印时间}": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                "{总文件数}": "37"}
+    return {"{文件名}": "新员工培训签到表.pdf",
+            "{文件主名}": "新员工培训签到表",
+            "{来源文件夹}": r"D:\运达风电\2026年新员工培训\综合管理部\批量打印资料",
+            "{来源文件夹名称}": "批量打印资料",
+            "{序号}": "3",
+            "{页码范围}": "全部",
+            "{份数}": "2",
+            "{单双页}": "全部",
+            "{打印时间}": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "{总文件数}": "37"}
+
 
 # ===========================================================================
 # v3.9 出纸顺序（多文件多份时，份与文件谁在外层）
@@ -2105,13 +2218,96 @@ def _cover_font(size: int):
         return ImageFont.load_default()
 
 
+def _wrap_text(draw, text, font, max_width, font_size=None):
+    """按像素宽度把一行文字折成多行，返回行列表。
+
+    中文没有空格断词，因此逐字符累加；遇到换行符强制断行；
+    单个字符比整行还宽（极端窄纸面）时也会单独成行，避免死循环。
+
+    字体缺失时（Pillow 退回 load_default）中文字形宽度会被测成接近 0，
+    单纯靠 textlength 会得出"永不超宽"的错误结论，长路径仍会被截断。
+    因此额外按字号估算字宽下限做双向校验。注意 load_default() 返回的字体
+    对象 .size 恒为 10，不能拿来推算，必须由调用方传入真实字号。
+    """
+    text = str(text or "")
+    if not text:
+        return []
+    # 估算宽度：中文字符约占 1.0 个字宽，其余按 0.55 计
+    est_unit = float(font_size or getattr(font, "size", 16) or 16)
+
+    def width_of(s):
+        try:
+            measured = float(draw.textlength(s, font=font))
+        except Exception:
+            measured = 0.0
+        est = 0.0
+        for ch in s:
+            est += est_unit if ord(ch) > 0x2E80 else est_unit * 0.55
+        return max(measured, est)
+
+    out = []
+    for para in text.split("\n"):
+        if not para:
+            out.append("")
+            continue
+        line = ""
+        for ch in para:
+            trial = line + ch
+            if line and width_of(trial) > max_width:
+                out.append(line)
+                line = ch
+            else:
+                line = trial
+        if line:
+            out.append(line)
+    return out
+
+
+def _fit_cover_lines(draw, text, font_size, max_width, max_lines,
+                     min_size=12, prefer_single=False, single_floor=None):
+    """为一段文字选字号与折行方式，返回 (font, [行...])。
+
+    正文（prefer_single=False）：优先保持字号，折行超过 max_lines 才缩小。
+    标题（prefer_single=True）：先缩字号争取单行，避免把文件扩展名
+    （如 ".pdf"）劈到第二行；缩到 single_floor 仍放不下才折行。
+    """
+    floor = max(min_size, int(single_floor or min_size))
+    if prefer_single and font_size > floor:
+        size = font_size
+        while size >= floor:
+            font = _cover_font(size)
+            rows = _wrap_text(draw, text, font, max_width, font_size=size)
+            if len(rows) <= 1:
+                return font, rows
+            nxt = max(floor, int(size * 0.88))
+            if nxt >= size:
+                break
+            size = nxt
+        font = _cover_font(floor)
+        rows = _wrap_text(draw, text, font, max_width, font_size=floor)
+        if len(rows) <= 1:
+            return font, rows
+        size = floor          # 单行无望：以 floor 为起点折行
+    else:
+        size = font_size
+    while True:
+        font = _cover_font(size)
+        wrapped = _wrap_text(draw, text, font, max_width, font_size=size)
+        if len(wrapped) <= max_lines or size <= min_size:
+            return font, wrapped
+        size = max(min_size, int(size * 0.9))
+
+
 def build_cover_pdf(out_path: str, title: str, lines, ref_pdf: str = "",
-                    template: str = "", duplex: str = "单面") -> GenerateResult:
+                    template: str = "", duplex: str = "单面",
+                    render_check: bool = False) -> GenerateResult:
     """生成一页封面 PDF（文件夹封面 / 文件封面）。
 
     · 纸张尺寸跟随 ref_pdf 的最后一页（通常为同组前一个文件），缺省 A4；
     · template 指向自定义 PDF 时，以其第一页为底图，再叠加标题与说明文字；
-    · 文字用本机中文字体栅格化绘制，避免 PDF 标准字体不含中文导致乱码。
+    · 文字用本机中文字体栅格化绘制，避免 PDF 标准字体不含中文导致乱码；
+    · v5.5：标题与正文都按纸面宽度自动换行，长文件夹路径不再被截断；
+      正文折行后若高度不够，自动缩小字号直到放得下。
     """
     if not PREVIEW_OK:
         raise FileConversionError("封面页需要 Pillow/PDFium 组件：%s" % PREVIEW_ERR)
@@ -2137,22 +2333,45 @@ def build_cover_pdf(out_path: str, title: str, lines, ref_pdf: str = "",
             doc.close()
     draw = ImageDraw.Draw(image)
     margin = int(img_w * 0.09)
+    text_w = max(40, img_w - 2 * margin)
     y = int(img_h * 0.20)
-    # 标题（自动按字数缩小，避免长文件名超出纸面）
+    footer_h = int(img_h * 0.10)
+    bottom = img_h - footer_h
+
+    # 标题：先尽量缩字号争取单行（避免把 ".pdf" 之类扩展名劈到下一行），
+    # 缩到 18px 仍放不下才折行，最多 3 行。
     title_size = max(22, int(img_w / 18))
-    font_title = _cover_font(title_size)
-    while draw.textlength(title, font=font_title) > (img_w - 2 * margin) \
-            and title_size > 18:
-        title_size = int(title_size * 0.9)
-        font_title = _cover_font(title_size)
-    draw.text((margin, y), title, fill="#12325b", font=font_title)
-    y += int(title_size * 2.0)
+    font_title, title_lines = _fit_cover_lines(
+        draw, title, title_size, text_w, max_lines=3, min_size=18,
+        prefer_single=True, single_floor=18)
+    for row_text in title_lines:
+        draw.text((margin, y), row_text, fill="#12325b", font=font_title)
+        y += int(font_title.size * 1.35)
+    y += int(font_title.size * 0.55)
     draw.line((margin, y, img_w - margin, y), fill="#12325b", width=3)
     y += int(img_h * 0.04)
-    font_body = _cover_font(max(16, int(img_w / 34)))
-    for line in lines or []:
-        draw.text((margin, y), str(line), fill="#222222", font=font_body)
-        y += int(font_body.size * 1.9)
+
+    # 正文：每条模板行都按宽度折行；整体放不下时逐步缩小字号重排。
+    body_size = max(16, int(img_w / 34))
+    entries = [str(item) for item in (lines or [])]
+    while True:
+        font_body = _cover_font(body_size)
+        line_h = int(font_body.size * 1.75)
+        wrapped = []
+        for item in entries:
+            for seg in _wrap_text(draw, item, font_body, text_w,
+                                  font_size=body_size):
+                wrapped.append(seg)
+        needed = len(wrapped) * line_h
+        if needed <= (bottom - y) or body_size <= 12:
+            break
+        body_size = max(12, int(body_size * 0.9))
+
+    for seg in wrapped:
+        if y + line_h > bottom:
+            break          # 极端情况下宁可少画，也不压到页脚
+        draw.text((margin, y), seg, fill="#222222", font=font_body)
+        y += line_h
     draw.text((margin, img_h - int(img_h * 0.08)),
               "%s v%s 封面页" % (APP_NAME, APP_VERSION),
               fill="#888888", font=_cover_font(max(12, int(img_w / 52))))
@@ -2600,6 +2819,17 @@ def menu_registered() -> bool:
 # GUI
 # ===========================================================================
 HELP_TEXT = r"""作者：005542
+【v5.5 封面模板可编辑】
+· 「封面页」旁的「模板…」按钮现在打开模板编辑窗口，文件夹封面与文件封面
+  各一个页签，标题与正文都能改，点击右侧变量列表即可插入 {变量}。
+· 可用变量涵盖文件夹名/完整路径/文件数/文件名/队列序号/页码范围/份数/
+  单双页/打印时间等；标题和正文都可以把变量与普通文字自由组合，例如
+  「第 {序号} 份 · {文件名}」，等于可以自定义扩展模板内容。
+· 长文件夹路径不再被截断：标题与正文都会按纸面宽度自动换行，正文折行后
+  若高度不够会自动缩小字号，保证完整显示且不压到页脚。
+· 「样例预览」用一份示例数据渲染当前模板，「恢复默认」可回到内置文字；
+  改动随配置文件保存，下次启动仍然生效。
+
 【v5.4 检查更新】
 · 菜单「工具 → 检查更新…」会连到 GitHub 上本项目的最新正式版，与当前
   版本逐段比较（4.9 < 4.10、5.0 == 5.0.0 都判断正确），并显示更新内容。
@@ -4485,8 +4715,13 @@ class App(_APP_TK_BASE):
         self.cmb_cover.pack(side="left", padx=(2, 4))
         self.cmb_cover.set(COVER_NONE)
         self.cover_template = ""
+        # v5.5：封面文字模板可再编辑（文件夹封面 / 文件封面各一份）
+        self.cover_templates = {
+            COVER_TPL_FOLDER: default_cover_template(COVER_TPL_FOLDER),
+            COVER_TPL_FILE: default_cover_template(COVER_TPL_FILE),
+        }
         ttk.Button(line8, text="模板…", style="Panel.TButton",
-                   command=self.pick_cover_template).pack(side="left")
+                   command=self.edit_cover_template).pack(side="left")
         self.lbl_cover_tpl = ttk.Label(line8, style="PanelHint.TLabel",
                                        text="内置模板")
         self.lbl_cover_tpl.pack(side="left", padx=(6, 0))
@@ -5274,6 +5509,12 @@ class App(_APP_TK_BASE):
             cover = str(c.get("cover_mode", COVER_NONE))
             self.cmb_cover.set(cover if cover in COVER_CHOICES else COVER_NONE)
             self.cover_template = str(c.get("cover_template", "") or "")
+            # v5.5：恢复用户编辑过的封面文字模板
+            _tpls = c.get("cover_templates") or {}
+            if isinstance(_tpls, dict):
+                for _k in (COVER_TPL_FOLDER, COVER_TPL_FILE):
+                    self.cover_templates[_k] = normalize_cover_template(
+                        _tpls.get(_k), _k)
             self._refresh_cover_label()
             scale = str(c.get("scale_mode", SCALE_FIT))
             self.cmb_scale.set(scale if scale in SCALE_CHOICES else SCALE_FIT)
@@ -5325,6 +5566,11 @@ class App(_APP_TK_BASE):
             # v3.8
             "cover_mode": self.cmb_cover.get(),
             "cover_template": self.cover_template,
+            # v5.5：封面文字模板（文件夹/文件）随配置保存
+            "cover_templates": {
+                COVER_TPL_FOLDER: self.cover_templates.get(COVER_TPL_FOLDER),
+                COVER_TPL_FILE: self.cover_templates.get(COVER_TPL_FILE),
+            },
             "scale_mode": self.cmb_scale.get(),
             "scale_percent": max(10, min(400, self._int_or(self.spn_scale, 100))),
             "auto_landscape": self.v_auto_landscape.get(),
@@ -5398,6 +5644,7 @@ class App(_APP_TK_BASE):
 
     # ---------------- v3.8 封面模板 / 用纸预估 ----------------
     def pick_cover_template(self):
+        """（保留接口）选择自定义底图 PDF；v5.5 起从模板编辑窗口内调用。"""
         path = filedialog.askopenfilename(
             title="选择封面模板 PDF（以其第一页为底图，再叠加标题）",
             filetypes=[("PDF 文件", "*.pdf")])
@@ -5406,14 +5653,249 @@ class App(_APP_TK_BASE):
         else:
             self.cover_template = ""
         self._refresh_cover_label()
+        return self.cover_template
 
     def _refresh_cover_label(self):
+        """底部提示：区分"内置模板 / 已改文字 / 自定义底图"三种状态。"""
         try:
-            self.lbl_cover_tpl.config(
-                text=os.path.basename(self.cover_template)
-                if self.cover_template else "（默认内置模板）")
+            parts = []
+            if self.cover_template:
+                parts.append(os.path.basename(self.cover_template))
+            custom = [COVER_TPL_KIND_NAME[k] for k in
+                      (COVER_TPL_FOLDER, COVER_TPL_FILE)
+                      if not cover_template_is_default(
+                          self.cover_templates.get(k), k)]
+            if custom:
+                parts.append("已改文字：%s" % "、".join(custom))
+            if not parts:
+                parts.append("（默认内置模板）")
+            self.lbl_cover_tpl.config(text=" ｜ ".join(parts))
         except Exception:
             pass
+
+    # ---------------- v5.5 封面模板编辑 ----------------
+    def edit_cover_template(self):
+        """封面模板编辑窗口：左右两栏编辑文件夹/文件封面，右侧列出可用变量。"""
+        win = tk.Toplevel(self)
+        win.title("编辑封面模板")
+        self._style_dialog(win)
+        win.transient(self)
+        win.grab_set()
+        win.minsize(1020, 620)
+
+        self._dialog_header(
+            win, "编辑封面模板",
+            "在文字里插入 {变量}，打印时会替换成实际内容；"
+            "变量可点击右侧列表插入。修改只影响之后生成的封面。")
+
+        outer = ttk.Frame(win, style="Panel.TFrame", padding=(14, 10, 14, 10))
+        outer.columnconfigure(0, weight=1)
+        outer.columnconfigure(1, weight=0)
+        outer.rowconfigure(0, weight=1)
+
+        # ---- 左：两套模板的分页编辑 ----
+        nb = ttk.Notebook(outer)
+        nb.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+
+        editors = {}
+        for kind in (COVER_TPL_FOLDER, COVER_TPL_FILE):
+            page = ttk.Frame(nb, style="Panel.TFrame", padding=10)
+            nb.add(page, text=COVER_TPL_KIND_NAME[kind])
+            page.columnconfigure(0, weight=1)
+            page.rowconfigure(3, weight=1)
+
+            ttk.Label(page, text="封面标题（单行，可含变量）",
+                      style="PanelHint.TLabel").grid(
+                row=0, column=0, sticky="w")
+            v_title = tk.StringVar(
+                value=self.cover_templates[kind].get("title", ""))
+            ent_title = ttk.Entry(page, textvariable=v_title)
+            ent_title.grid(row=1, column=0, sticky="ew", pady=(2, 10))
+
+            ttk.Label(page, text="封面正文（每行一条，可含变量）",
+                      style="PanelHint.TLabel").grid(
+                row=2, column=0, sticky="w")
+            txt = tk.Text(page, height=10, width=44, wrap="word",
+                          font=UI_FONTS["body"] if "body" in UI_FONTS
+                          else (FONT_FAMILY, 10))
+            txt.grid(row=3, column=0, sticky="nsew", pady=(2, 0))
+            txt.insert("1.0", "\n".join(
+                self.cover_templates[kind].get("lines", [])))
+            editors[kind] = (v_title, ent_title, txt)
+
+        # ---- 右：可用变量列表 ----
+        side = ttk.Frame(outer, style="Panel.TFrame")
+        side.grid(row=0, column=1, sticky="ns")
+        ttk.Label(side, text="可用变量", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(side, text="选中一行后点「插入到标题/正文」",
+                  style="PanelHint.TLabel", wraplength=310,
+                  justify="left").pack(anchor="w", pady=(2, 6))
+
+        # 变量表：变量 / 说明，随当前页签切换显示范围
+        tv_frame = ttk.Frame(side, style="Panel.TFrame")
+        tv_frame.pack(fill="both", expand=True)
+        tok_tree = ttk.Treeview(tv_frame, columns=("name", "desc"),
+                                show="headings", height=11)
+        tok_tree.heading("name", text="变量")
+        tok_tree.heading("desc", text="说明")
+        tok_tree.column("name", width=140, anchor="w", stretch=False)
+        tok_tree.column("desc", width=270, anchor="w")
+        tv_sb = ttk.Scrollbar(tv_frame, orient="vertical",
+                              command=tok_tree.yview)
+        tok_tree.configure(yscrollcommand=tv_sb.set)
+        tok_tree.pack(side="left", fill="both", expand=True)
+        tv_sb.pack(side="right", fill="y")
+
+        ttk.Label(side,
+                  text="不想用预设文字时，可把变量与普通文字自由组合，"
+                       "例如「第 {序号} 份 · {文件名}」。",
+                  style="PanelHint.TLabel", wraplength=300,
+                  justify="left").pack(anchor="w", pady=(6, 0))
+
+        def current_kind():
+            try:
+                idx = nb.index(nb.select())
+                return (COVER_TPL_FOLDER, COVER_TPL_FILE)[int(idx)]
+            except Exception:
+                return COVER_TPL_FOLDER
+
+        def fill_tokens(*_a):
+            kind = current_kind()
+            tok_tree.delete(*tok_tree.get_children())
+            for name, desc in cover_token_help(kind):
+                tok_tree.insert("", "end", values=(name, desc))
+
+        def insert_token(target):
+            sel = tok_tree.selection()
+            if not sel:
+                messagebox.showinfo(APP_NAME, "请先在右侧列表选择一个变量。",
+                                   parent=win)
+                return
+            name = tok_tree.item(sel[0], "values")[0]
+            if target == "title":
+                widget = editors[current_kind()][1]
+                widget.insert("insert", name)
+                widget.focus_set()
+            else:
+                widget = editors[current_kind()][2]
+                widget.insert("insert", name)
+                widget.focus_set()
+
+        row_btns = ttk.Frame(side, style="Panel.TFrame")
+        ttk.Button(row_btns, text="插入到标题", style="Panel.TButton",
+                   command=lambda: insert_token("title")).pack(
+            side="left", padx=(0, 6))
+        ttk.Button(row_btns, text="插入到正文", style="Panel.TButton",
+                   command=lambda: insert_token("body")).pack(side="left")
+        row_btns.pack(side="bottom", fill="x", pady=(6, 0))
+
+        nb.bind("<<NotebookTabChanged>>", fill_tokens)
+
+        # ---- 底部：底图 PDF + 操作按钮 ----
+        # 先占住窗口底部，再让上方编辑区填充剩余空间；
+        # 若先 pack(expand=True) 的编辑区，Tk 会把底部按钮区挤成 0 高。
+        bottom = ttk.Frame(win, style="Panel.TFrame", padding=(14, 0, 14, 12))
+        bottom.pack(side="bottom", fill="x")
+        outer.pack(fill="both", expand=True)
+
+        tpl_row = ttk.Frame(bottom, style="Panel.TFrame")
+        tpl_row.pack(fill="x", pady=(0, 8))
+        ttk.Label(tpl_row, text="底图 PDF（可选）：").pack(side="left")
+        lbl_base = ttk.Label(tpl_row, style="PanelHint.TLabel",
+                             text=os.path.basename(self.cover_template)
+                             if self.cover_template else "（无，使用白底）")
+        lbl_base.pack(side="left", padx=(4, 8))
+
+        def choose_base():
+            path = filedialog.askopenfilename(
+                parent=win,
+                title="选择封面底图 PDF（用其第一页做背景）",
+                filetypes=[("PDF 文件", "*.pdf")])
+            if path:
+                self.cover_template = path
+            else:
+                self.cover_template = ""
+            lbl_base.config(text=os.path.basename(self.cover_template)
+                            if self.cover_template else "（无，使用白底）")
+            self._refresh_cover_label()
+
+        ttk.Button(tpl_row, text="选择…", style="Panel.TButton",
+                   command=choose_base).pack(side="left")
+        ttk.Button(tpl_row, text="清除", style="Panel.TButton",
+                   command=lambda: (setattr(self, "cover_template", ""),
+                                    lbl_base.config(text="（无，使用白底）"),
+                                    self._refresh_cover_label())
+                   ).pack(side="left", padx=(6, 0))
+
+        btns = ttk.Frame(bottom, style="Panel.TFrame")
+        btns.pack(fill="x")
+
+        def do_reset():
+            kind = current_kind()
+            if not messagebox.askyesno(
+                    APP_NAME, "把「%s」恢复成默认文字？"
+                              % COVER_TPL_KIND_NAME[kind], parent=win):
+                return
+            dft = default_cover_template(kind)
+            editors[kind][0].set(dft["title"])
+            editors[kind][2].delete("1.0", "end")
+            editors[kind][2].insert("1.0", "\n".join(dft["lines"]))
+
+        def do_preview():
+            kind = current_kind()
+            v_title, _ent, txt = editors[kind]
+            tpl = {"title": v_title.get(),
+                   "lines": [ln for ln in txt.get("1.0", "end").split("\n")]}
+            title, lines = render_cover_template(tpl, sample_cover_values(kind))
+            messagebox.showinfo(
+                "封面预览（样例数据）",
+                "标题：\n%s\n\n正文：\n%s"
+                % (title or "（空）",
+                   "\n".join(lines) if lines else "（空）"),
+                parent=win)
+
+        def do_apply():
+            for kind in (COVER_TPL_FOLDER, COVER_TPL_FILE):
+                v_title, _ent, txt = editors[kind]
+                raw = txt.get("1.0", "end").split("\n")
+                while raw and not raw[-1].strip():
+                    raw.pop()
+                self.cover_templates[kind] = {
+                    "title": v_title.get(), "lines": raw}
+            self._refresh_cover_label()
+            self._save_state()
+            self.log("封面模板已更新。", "ok")
+            win.destroy()
+
+        ttk.Button(btns, text="插入变量说明", style="Panel.TButton",
+                   command=fill_tokens).pack(side="left")
+        ttk.Button(btns, text="恢复默认", style="Panel.TButton",
+                   command=do_reset).pack(side="left", padx=(6, 0))
+        ttk.Button(btns, text="样例预览", style="Panel.TButton",
+                   command=do_preview).pack(side="left", padx=(6, 0))
+        ttk.Button(btns, text="取消", style="Panel.TButton",
+                   command=win.destroy).pack(side="right")
+        ttk.Button(btns, text="保存", command=do_apply).pack(
+            side="right", padx=(0, 8))
+
+        fill_tokens()
+        win.bind("<Escape>", lambda _e: win.destroy())
+
+        # 按实际内容一次性定尺寸，避免固定高度算不准导致底部按钮被裁掉。
+        # update_idletasks 让 Tk 先算出各控件的 reqheight，再取最小值。
+        win.update_idletasks()
+        need_w = max(1020, win.winfo_reqwidth())
+        need_h = max(660, win.winfo_reqheight())
+        # 限制在屏幕可用区域内，屏幕太小时允许滚动而不是超出
+        max_w = int(win.winfo_screenwidth() * 0.94)
+        max_h = int(win.winfo_screenheight() * 0.90)
+        win.geometry("%dx%d" % (min(need_w, max_w), min(need_h, max_h)))
+        win.update_idletasks()
+        # 若仍超出屏幕，把窗口居中并允许用户手动拉伸
+        px = max(0, (win.winfo_screenwidth() - win.winfo_width()) // 2)
+        py = max(0, (win.winfo_screenheight() - win.winfo_height()) // 3)
+        win.geometry("+%d+%d" % (px, py))
+        return win
 
     def _estimate_queue(self, rows=None):
         """统计当前队列的页数与纸张数（含封面页与空白分隔页）。
@@ -6133,6 +6615,11 @@ class App(_APP_TK_BASE):
             # v3.8
             "cover_mode": self.cmb_cover.get(),
             "cover_template": self.cover_template,
+            # v5.5：封面文字模板随参数快照一起带上，打印时按快照出封面
+            "cover_templates": {
+                COVER_TPL_FOLDER: self.cover_templates.get(COVER_TPL_FOLDER),
+                COVER_TPL_FILE: self.cover_templates.get(COVER_TPL_FILE),
+            },
             "scale_mode": self.cmb_scale.get(),
             "scale_percent": max(10, min(400, self._int_or(self.spn_scale, 100))),
             "auto_landscape": self.v_auto_landscape.get(),
@@ -8038,6 +8525,11 @@ class App(_APP_TK_BASE):
             # v3.8
             "cover_mode": self.cmb_cover.get(),
             "cover_template": self.cover_template,
+            # v5.5：封面文字模板，随本次打印参数一起下发给执行侧
+            "cover_templates": {
+                COVER_TPL_FOLDER: self.cover_templates.get(COVER_TPL_FOLDER),
+                COVER_TPL_FILE: self.cover_templates.get(COVER_TPL_FILE),
+            },
             "scale_mode": self.cmb_scale.get(),
             "scale_percent": max(10, min(400, self._int_or(self.spn_scale, 100))),
             "auto_landscape": self.v_auto_landscape.get(),
@@ -8744,20 +9236,42 @@ class App(_APP_TK_BASE):
         if mode == COVER_NONE:
             return ""
         try:
+            templates = a.get("cover_templates") or {}
+            stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+            total = len(a.get("rows") or [])
             if kind == "folder":
                 key = row_folder_key(row)
                 members = [r for r in a["rows"] if row_folder_key(r) == key]
-                title = folder_display_name(key)
-                lines = ["文件夹：%s" % key,
-                         "本组共 %d 个文件" % len(members),
-                         "打印时间：%s" % datetime.now().strftime("%Y-%m-%d %H:%M")]
+                values = {
+                    "{文件夹名称}": folder_display_name(key),
+                    "{完整路径}": key,
+                    "{文件夹内文件数}": str(len(members)),
+                    "{打印时间}": stamp,
+                    "{总文件数}": str(total),
+                }
+                tpl = templates.get(COVER_TPL_FOLDER) \
+                    or default_cover_template(COVER_TPL_FOLDER)
             else:
-                title = os.path.basename(row.path)
-                lines = ["来源文件夹：%s" % row_folder_key(row),
-                         "队列序号：第 %d 个文件" % idx,
-                         "页码范围：%s ｜ 份数：%s ｜ 单双页：%s"
-                         % (row.page_range or "全部", row.copies or 1,
-                            row.odd_even or "全部")]
+                key = row_folder_key(row)
+                base_name = os.path.basename(row.path)
+                stem = os.path.splitext(base_name)[0]
+                values = {
+                    "{文件名}": base_name,
+                    "{文件主名}": stem,
+                    "{来源文件夹}": key,
+                    "{来源文件夹名称}": folder_display_name(key),
+                    "{序号}": str(idx),
+                    "{页码范围}": row.page_range or "全部",
+                    "{份数}": str(row.copies or 1),
+                    "{单双页}": row.odd_even or "全部",
+                    "{打印时间}": stamp,
+                    "{总文件数}": str(total),
+                }
+                tpl = templates.get(COVER_TPL_FILE) \
+                    or default_cover_template(COVER_TPL_FILE)
+            title, lines = render_cover_template(tpl, values)
+            if not title.strip():
+                title = values.get("{文件名}") or values.get("{文件夹名称}") or ""
             cover_path = os.path.join(
                 temp_dir, "%03d_%s_封面.pdf" % (idx, safe_name(title)))
             # v4.2：封面页跟随所属文件的打印面
