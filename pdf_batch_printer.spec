@@ -81,6 +81,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=None,          # 如需图标，放入 icon.ico 后改为 icon='icon.ico'
+    # v5.2：exe 文件与任务栏图标（与程序内 iconphoto 使用同一份设计）
+    icon='app.ico',
     version=None,
 )

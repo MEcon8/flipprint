@@ -1,0 +1,39 @@
+# ---------------------------------------------------------------------------
+# 只保留源码、打包配置、图标和成品 exe；其余构建中间产物与本地资料不入库
+# ---------------------------------------------------------------------------
+
+# PyInstaller 构建中间产物
+build/
+dist/
+*.spec.bak
+*.pyz
+*.pyc
+
+# 缓存与临时文件
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+nul
+
+# 本地备份与旧版本（体积大且非源码）
+备份/
+*_old.exe
+*_backup.exe
+
+# 调试 / 探针脚本（开发期临时验证用，不发布）
+_probe_*.py
+_probe_*.log
+_build_tmp.bat
+debug_*.py
+test_*.tmp
+
+# 编辑器与工具目录
+.vscode/
+.idea/
+.windeyworkbuddy/
+.codebuddy/
+
+# 说明文档的过渡稿（正式说明见 README.md）
+*_使用说明.docx
+UI设计优化方案_*.md

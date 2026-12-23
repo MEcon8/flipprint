@@ -1,0 +1,15 @@
+# 统一换行符，避免 Windows / WSL 之间来回写入导致整文件 diff
+* text=auto eol=lf
+
+# Windows 批处理必须是 CRLF，否则 cmd 解析会出错
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制文件不做任何换行或编码转换
+*.exe binary
+*.ico binary
+*.docx binary
+*.pdf binary
+*.png binary
+*.jpg binary
+*.zip binary

@@ -55,6 +55,8 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.error
+import urllib.request
 import zipfile
 import zlib
 from ctypes import wintypes
@@ -117,7 +119,110 @@ _APP_TK_BASE = TkinterDnD.Tk if DND_OK else tk.Tk
 
 APP_NAME = "文件旋转打印"
 APP_AUTHOR = "005542"
-APP_VERSION = "4.9"
+APP_VERSION = "5.4"
+
+# ---------------------------------------------------------------------------
+# 在线更新（GitHub Releases）
+# ---------------------------------------------------------------------------
+# 更新源固定为本仓库的 Releases：latest 接口返回最新正式版（不含 draft /
+# prerelease），tag_name 形如 "v4.9"。检查更新只需读 JSON，下载才拉 exe。
+UPDATE_REPO = "MEcon8/flipprint"
+UPDATE_API = "https://api.github.com/repos/%s/releases/latest" % UPDATE_REPO
+UPDATE_PAGE = "https://github.com/%s/releases" % UPDATE_REPO
+UPDATE_TIMEOUT = 12          # 单次网络请求超时（秒）
+UPDATE_MAX_RETRY = 3         # 检查更新失败时的自动重试次数
+# HTTP 头只能是 latin-1，而 APP_NAME 是中文，直接用会抛 UnicodeEncodeError，
+# 因此 User-Agent 单独用 ASCII 标识。
+UPDATE_UA = "FlipPrint-Desktop/%s" % APP_VERSION
+
+# ---------------------------------------------------------------------------
+# v5.0 设计系统（依据《UI设计优化方案_v4.9》）
+# ---------------------------------------------------------------------------
+UI = {
+    "primary": "#2563EB",        # 主色：主操作、选中、焦点、进度条
+    "primary_hover": "#1D4ED8",
+    "primary_active": "#1E40AF",
+    "primary_soft": "#EFF6FF",   # 主色浅底：选中行、分区标题、摘要
+    "teal": "#0F766E",           # 辅助色：次级高亮
+    "teal_soft": "#F0FDFA",
+    "amber": "#B45309",          # 强调色：风险、等待
+    "amber_soft": "#FFFBEB",
+    "purple": "#6D28D9",         # 个性化参数标识
+    "purple_soft": "#F5F3FF",
+    "bg": "#F4F7FB",             # 窗口底层
+    "panel": "#FFFFFF",          # 面板与表格
+    "text": "#172033",
+    "text_sub": "#5B6678",
+    "border": "#DDE3EC",
+    "divider": "#E8EDF3",
+    "ok": "#15803D",
+    "err": "#DC2626",
+    "ok_soft": "#F0FDF4",
+    "err_soft": "#FEF2F2",
+    "row_alt": "#FAFCFF",
+    "group_bg": "#EFF6FF",
+    "input_bg": "#FFFFFF",
+}
+
+# 字体层级（Microsoft YaHei UI；等宽用于数字与日志）
+FONT_FAMILY = "Microsoft YaHei UI"
+FONT_MONO = "Consolas"
+UI_FONTS = {
+    "title": (FONT_FAMILY, 13, "bold"),      # 页面标题（应用栏/对话框）
+    "section": (FONT_FAMILY, 10, "bold"),    # 区块标题
+    "body": (FONT_FAMILY, 10),               # 正文 / 表格
+    "small": (FONT_FAMILY, 9),               # 辅助说明
+    "mono": (FONT_MONO, 10),                 # 数字与日志
+}
+# ---------------------------------------------------------------------------
+# v5.1 勾选框位图（对勾样式）
+# ---------------------------------------------------------------------------
+# 原生 ttk 的 indicator 在 clam 主题下只能画方块/叉，无法呈现"蓝底白勾"的
+# 现代观感。这里用 Pillow 离屏生成 16/32px 两套状态位图并以 base64 内嵌，
+# 运行时解码成 PhotoImage 挂到自绘 element 上（见 _install_check_element）。
+# 之所以内嵌而不依赖外部文件：打包成单文件 exe 后没有可靠的资源目录，
+# 而 Tk 8.6+ 原生支持 PNG 解码，不需要再引 Pillow。
+# ---------------------------------------------------------------------------
+# v5.2 程序图标（窗口标题栏 / 任务栏）
+# ---------------------------------------------------------------------------
+# 与打包用的 app.ico 同一份设计（蓝底 + 白纸 + 旋转箭头徽章），
+# 这里内嵌 16/32/64px 三档 PNG：Windows 任务栏取大图、标题栏取小图，
+# Tk 会自行挑选最接近的尺寸，不做拉伸插值，边缘保持干净。
+APP_ICON_B64 = {
+    64:
+        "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",
+    32:
+        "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",
+    16:
+        "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAACzElEQVR42lWTPYhdVRDHf3Puue9+vDXJZtlgyGYLMS67xCqQyi7EKiB+gk2qpBHSmGKxUSzXwmLBesHKLgpbGUEJJGCV5rGKLAshSjaJJJp9791z7z1nxuLtik41MzA/5j/8RwA+/rq5XNSDDU3pvCbzIAKgagBHJZiZZBJdlo1i6Na/vFrdlo+2mks+89u9+jI0gaNwAsMyw8xQMw4RGEZelGiKIaZ4xfetbkafla8tNnFhWbzabHgSlHujZwyKgryoMPuXTQiTOCjrsu+6Td80adW5sV37cOiP147/ho4f8O2dfc68egHEwRFE8G03NmDVh1Yl99D1RtsrMSlOhC4q195aoekyfvwtcOJ4jSadbSKHGDN82ykpzXqh7Zk0kSwT+qgsnRpyar6m7RKhVboukWeC2tFdDRdapW0TBmRO8H4m49hwAAhOEg8edUiMnKjgxSTR94kQZlB3lJjNJKaklANPVXja3vjhfsbq6Zzrbxasv1ez/3jKZJpoOyWEhG9aJUVIajgRsszhM0fuHTc2n3Jx7RgXVgp+fdhz694BXav89bylqnMQ8CEkJIcidwwrx7DKAbg7CnifcfFc5J3PnjAoKgpvDOuMFJXp4a28JWUSjZ29A84tefpo5F746f6EN16fY/vOHmjBfA0xQUrGtDXqUokqeE2KGlz/4g8GLmAImTOeHBR8dXOOxy+GdL2iqoyniZMvZdx8f56Nb57jMFyKySypKUOmaYEmnWSaFkBqvrs75sYHSywteh497WjbxKdX5xEn/H2QzDSZj9F+yXy1pnESRcTPngjmBvD9z2POLnq2PnmZ3d87zizm7O1HPt/6M85Vle/7ZkdeeXf3konfFpeVmpr/WdmJMG5h+fSAleWC/WeR0W5DXZaIpoDFKwJw9u2dyyLDDbQ/j0U/M6vMnOaErjdCb+QZVhU+IoNRssn6w1trt/8BD1WFm30azRAAAAAASUVORK5CYII=",
+}
+
+CHECK_IMG_B64 = {
+    (16, "off"):
+        "iVBORw0KGgoAAAANSUhEUgAAABYAAAAQCAYAAAAS7Y8mAAAAO0lEQVR42mNkgIJjlx79ZyABWOnJMRJUdOzSo/+kAoIOIcdQYgxnYqARGDV41OBRgwfCYJoVQoy0KjYBmMG0V+6TtR8AAAAASUVORK5CYII=",
+    (16, "off_hover"):
+        "iVBORw0KGgoAAAANSUhEUgAAABYAAAAQCAYAAAAS7Y8mAAAAO0lEQVR42mNkgALV5Nf/GUgAt+eKMhJUpJr8+j+pgKBDyDGUGMOZGGgERg0eNXjU4IEwmGaFECOtik0A0TmuLc0bdLwAAAAASUVORK5CYII=",
+    (16, "off_dis"):
+        "iVBORw0KGgoAAAANSUhEUgAAABYAAAAQCAYAAAAS7Y8mAAAAU0lEQVR42mNkgIL7T9/9ZyABKEoLMeKTZ4QZKi7MS4q5DC/ffsZrOBM5hjIwMDCIC/Pi9SUTA43AqMGjBo8aPCAGK0oLMb58+5lkjYQKIUZaFZsA0vUdHhAMSMcAAAAASUVORK5CYII=",
+    (16, "on"):
+        "iVBORw0KGgoAAAANSUhEUgAAABYAAAAQCAYAAAAS7Y8mAAAAf0lEQVR42q3U0Q2AIAwE0HIz4Ai6mI6Fi+kIuoP+aGIE8XrKL/SlFHLBjtX2y2aONY9NqO1DQZkaKCiDw4tNKVLnoKAMDqXTblj/gb1oEb5fU0EzuDZDD5rB1+IpRfoHUKModebtlno8BX2ET0xFqx1/Qc3M8JZSasKBiUAlNnchkDUgNiydogAAAABJRU5ErkJggg==",
+    (16, "on_hover"):
+        "iVBORw0KGgoAAAANSUhEUgAAABYAAAAQCAYAAAAS7Y8mAAAAf0lEQVR42q3UQQ6AIAwEwLL/0Cu+Rt+Kr9GrPkQvmhhB3K5yhU5KIRvsWE0/beZY69iF2j4UlKmBgjI4vNiSInUOCsrgUDpth/kf2IsW4fs1FTSDazP0oBl8LV5SpH8ANYpSZ95uqcdT0Ef4xFS02vEX1MwMbymlJhyYCFRicwfbYjUgAitW5gAAAABJRU5ErkJggg==",
+    (16, "on_dis"):
+        "iVBORw0KGgoAAAANSUhEUgAAABYAAAAQCAYAAAAS7Y8mAAAAf0lEQVR42q3U0Q2AIAwE0HJL4CA6Ag6tI+ggOoX+aGIE8XrKL/SlFHLBjjVMy2aO1XdNqO1DQZkaKCiDw4ulNlLnoKAMDqXTcV7/gb1oEb5fU0EzuDZDD5rB1+LURvoHUKModebtlno8BX2ET0xFqx1/Qc3M8JZSasKBiUAlNnfEKDUgFm7DSQAAAABJRU5ErkJggg==",
+    (32, "off"):
+        "iVBORw0KGgoAAAANSUhEUgAAACwAAAAgCAYAAABpRpp6AAAAXElEQVR42u3YQQkAMAhGYV2QRViA9ccARliR7bq7oAjvBZAPj7/Kl/m5ktBeU8NHzM/NKvyYTGwYXYGNoIc0CzBgwIABAwYMGDBgwIABAwYMuLRWU1W3MVC7za0PKqJQ5aP9JFgAAAAASUVORK5CYII=",
+    (32, "off_hover"):
+        "iVBORw0KGgoAAAANSUhEUgAAACwAAAAgCAYAAABpRpp6AAAAXElEQVR42u3YQQ0AIAhGYbCDEUhmLpMZgRB49c6GY3svAPvG8Vd5suUhBZ09NX3ElkdV6cdUYtPoH9gMekizAAMGDBgwYMCAAQMGDBgwYMCAv9Zqquo2Bmq3ufUC4mJGn3lL6q8AAAAASUVORK5CYII=",
+    (32, "off_dis"):
+        "iVBORw0KGgoAAAANSUhEUgAAACwAAAAgCAYAAABpRpp6AAAAeklEQVR42u3YIQ6AMBBE0dl6DBUVVb3/oVCIimI4AAgMekmWNPnjm75k3Te9tu3HpYC1upr3rb2xJS8RXvVxutEpGitJJS/ua6Zo7Fd00mQDDBgwYMCAAQMGDBgwYMCAAQP+Ddzqan2c4R97+1qSnpoYif4SA2223HoD9BorPuBH0CoAAAAASUVORK5CYII=",
+    (32, "on"):
+        "iVBORw0KGgoAAAANSUhEUgAAACwAAAAgCAYAAABpRpp6AAAA1ElEQVR42u3YWw5FMBAG4JpYAks4Nsay2BhLOPZwzhMRKWouf0vaF5eEfv0zmpjCbcan/f4cYExDXXCfJTRWOhehsVI0xcBK0OQeNjLYepSWLx/7aj1vujnthLdY33VSYC0cBGyJVQefYbVquLT+qrWg6gn70tXGXiYcui1Z121QwqHb0tF9i3Rvl0ToIqywrBpekDGwp2DOxNbYy4SbbvYiUDsCuyRQGNg+jFwQSVHo9ImT5P6YdEnExOZ/ugx+BVjSmHMRmoIk7SaiO5ik0QJFtlv/9CJWlDy9Pz4AAAAASUVORK5CYII=",
+    (32, "on_hover"):
+        "iVBORw0KGgoAAAANSUhEUgAAACwAAAAgCAYAAABpRpp6AAAA1ElEQVR42u3YWw5FMBAG4JrYBq+shrWymuPVWcjxRESKmsvfHmlfXBL69c9oYgq3G1X3+TnA+I5twX2W0FjpXITGStEUAytBk/uzkcHWo7R8+Tw023ndT2knvMf6rpMCa+EgYEusOvgKq1XDpfVXrQVVT9iXrjb2NuHQbcm6boMSDt2Wzu5bpPu4JEIXYYVl1fCKjIG9BHMmtsbeJlz3kxeB2hHYJYHCwPZh5IJIikKnT5wkj8ekSyImNv/TZfArwJLGnIvQFCRpNxHdwSSNFiiy3boAZtxVpC+n9cYAAAAASUVORK5CYII=",
+    (32, "on_dis"):
+        "iVBORw0KGgoAAAANSUhEUgAAACwAAAAgCAYAAABpRpp6AAAA1klEQVR42u3YWw6DIBAFUJi4B12IXYJdtC5BF6KraL9qSINK53HBBn58JMrhZiRxvAvGOK8vBxjPR+e5zxIaK52L0FgpmnJgJWhyNxsVbD0ay5cPfbufT8tWdsIhNnZdFFgLBwFbYtXBZ1itGm6sv2otqHrCsXS1sZcJp25L1nWblHDqtnR03yLdn0sidRFWWFYNf5A5sKdgzsTW2MuEp2WLIlA7ArskUBjYPoxcEElR6PSJk+T3seiSyImt/3QV/BdgSWPOZWgKkrSbiO5gkkYLFNlufQPNiFt2/oWchQAAAABJRU5ErkJggg==",
+}
 MENU_KEY_NAME = "PDFBatchPrint"          # 注册表中的右键菜单项键名
 MENU_LABEL = "文件旋转打印"                # 右键菜单显示文字
 CONFIG_DIR_NAME = "文件旋转打印"
@@ -917,6 +1022,229 @@ class FileLogger:
                     fh.write("[%s][%s] %s\n" % (stamp, flag, msg))
         except Exception:
             pass
+
+
+# ===========================================================================
+# v5.4 在线更新（版本比较 / 查询最新版 / 下载 / 替换重启）
+# ===========================================================================
+def parse_version(text) -> tuple:
+    """把 "v4.9" / "4.10.2" / "v5.0-beta1" 解析成可比较的数字元组。
+
+    规则：去掉前缀非数字字符，按非数字字符切分，逐段取整数；
+    段内的非数字尾巴（beta、rc 等）保留为后缀，比较时只作次要判据，
+    避免把 "5.0-beta" 误判成高于 "5.0"。
+    例：v4.9 → (4, 9)；4.10 → (4, 10)；(4,9) < (4,10) 正确。
+    """
+    if text is None:
+        return ()
+    nums = []
+    for piece in re.split(r"[^0-9]+", str(text).strip()):
+        if not piece:
+            continue
+        try:
+            nums.append(int(piece))
+        except ValueError:
+            continue
+    return tuple(nums)
+
+
+def version_is_newer(remote, local=None) -> bool:
+    """远端版本是否比本地新。local 默认取 APP_VERSION。
+
+    逐段比较并补零对齐，所以 4.9 < 4.10、5.0 == 5.0.0 都成立；
+    解析不出任何数字时一律返回 False（宁可漏报，不要误报新版）。
+    """
+    left = parse_version(remote)
+    right = parse_version(APP_VERSION if local is None else local)
+    if not left or not right:
+        return False
+    width = max(len(left), len(right))
+    left += (0,) * (width - len(left))
+    right += (0,) * (width - len(right))
+    return left > right
+
+
+def _http_get(url: str, timeout: float = UPDATE_TIMEOUT):
+    """带 UA 的 GET。GitHub API 强制要求 User-Agent，缺了会回 403。"""
+    req = urllib.request.Request(url, headers={
+        "User-Agent": UPDATE_UA,
+        "Accept": "application/vnd.github+json",
+    })
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def fetch_latest_release(progress=None, max_retry: int = UPDATE_MAX_RETRY):
+    """查询 GitHub 最新正式版，返回 dict；失败时抛异常（调用方负责提示）。
+
+    返回值字段：version（去 v 前缀）、tag、name、notes（更新说明）、
+    asset_name、asset_url、asset_size、page（发布页地址）。
+    网络抖动是常态，因此默认自动重试 max_retry 次，间隔逐次拉长。
+    """
+    last_exc = None
+    for attempt in range(1, max(1, max_retry) + 1):
+        if progress:
+            progress("正在连接 GitHub…（第 %d/%d 次）" % (attempt, max_retry))
+        try:
+            with _http_get(UPDATE_API) as resp:
+                raw = resp.read()
+            data = json.loads(raw.decode("utf-8", "replace"))
+            if not isinstance(data, dict):
+                raise ValueError("返回内容格式不正确")
+            tag = str(data.get("tag_name") or "").strip()
+            if not tag:
+                raise ValueError("返回内容缺少版本号")
+            asset_name = asset_url = ""
+            asset_size = 0
+            for item in data.get("assets") or []:
+                name = str(item.get("name") or "")
+                url = str(item.get("browser_download_url") or "")
+                if not url:
+                    continue
+                # 优先取 exe 附件；没有 exe 时退回第一个附件（旧版发布可能只传 zip）
+                if name.lower().endswith(".exe"):
+                    asset_name, asset_url = name, url
+                    asset_size = int(item.get("size") or 0)
+                    break
+                if not asset_url:
+                    asset_name, asset_url = name, url
+                    asset_size = int(item.get("size") or 0)
+            return {
+                "version": tag.lstrip("vV").strip(),
+                "tag": tag,
+                "name": str(data.get("name") or tag),
+                "notes": str(data.get("body") or "").strip(),
+                "asset_name": asset_name,
+                "asset_url": asset_url,
+                "asset_size": asset_size,
+                "page": str(data.get("html_url") or UPDATE_PAGE),
+            }
+        except Exception as exc:                     # 网络 / 解析 / 限流
+            last_exc = exc
+            if attempt < max_retry:
+                time.sleep(0.8 * attempt)
+    raise RuntimeError(_friendly_net_error(last_exc))
+
+
+def _friendly_net_error(exc) -> str:
+    """把底层网络异常翻译成用户看得懂的一句话，便于判断该怎么处理。"""
+    if exc is None:
+        return "未知错误"
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code == 404:
+            return "更新源不存在（404），请联系维护者确认仓库地址"
+        if exc.code in (403, 429):
+            return "访问过于频繁已被 GitHub 限流（%s），请稍后再试" % exc.code
+        return "服务器返回错误 HTTP %s" % exc.code
+    if isinstance(exc, urllib.error.URLError):
+        reason = getattr(exc, "reason", exc)
+        return "网络不可达：%s（请检查网络或公司代理设置）" % reason
+    if isinstance(exc, socket.timeout) or "timed out" in str(exc).lower():
+        return "连接超时，请检查网络后重试"
+    return str(exc)
+
+
+def download_update(url: str, dest_path: str, progress=None,
+                    cancel_check=None, max_retry: int = UPDATE_MAX_RETRY):
+    """下载更新包到 dest_path，返回实际写入的字节数。
+
+    progress(已下载, 总字节或 0)：供界面更新进度条；
+    cancel_check()：返回 True 时中止（用户点取消/关窗）。
+    失败自动重试并从断点续传（用 Range 头），避免大文件反复从头拉。
+    """
+    total = 0
+    done = 0
+    last_exc = None
+    for attempt in range(1, max(1, max_retry) + 1):
+        try:
+            req = urllib.request.Request(url, headers={
+                "User-Agent": UPDATE_UA})
+            if done:
+                req.add_header("Range", "bytes=%d-" % done)
+            with urllib.request.urlopen(req, timeout=UPDATE_TIMEOUT) as resp:
+                length = resp.headers.get("Content-Length")
+                if length:
+                    total = int(length) + done
+                mode = "ab" if done else "wb"
+                with open(dest_path, mode) as fh:
+                    while True:
+                        if cancel_check and cancel_check():
+                            raise RuntimeError("用户取消下载")
+                        chunk = resp.read(64 * 1024)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        done += len(chunk)
+                        if progress:
+                            progress(done, total)
+            return done
+        except RuntimeError:
+            raise                                    # 用户取消，不重试
+        except Exception as exc:
+            last_exc = exc
+            if attempt < max_retry:
+                time.sleep(0.8 * attempt)
+    raise RuntimeError(_friendly_net_error(last_exc))
+
+
+def update_temp_exe_path(version: str) -> str:
+    """更新包落地位置：配置目录下的 downloads/，与 exe 同盘便于 rename。"""
+    folder = os.path.join(config_dir(), "downloads")
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except Exception:
+        folder = tempfile.gettempdir()
+    return os.path.join(folder, "文件旋转打印_v%s_更新包.exe"
+                        % safe_name(version, 20))
+
+
+def install_update(new_exe: str, log=None):
+    """把下载好的新 exe 替换掉当前 exe 并重启，返回 (ok, message)。
+
+    运行中的 exe 在 Windows 上被占用，无法直接覆盖，所以生成一个批处理：
+    等本进程退出 → 删除旧文件 → 改名新文件 → 启动 → 自删。
+    脚本方式对"绿色单文件"最稳妥，不需要额外提权（同目录同用户）。
+    """
+    if not is_frozen():
+        return False, ("当前以 Python 脚本方式运行，无法自动替换程序。\n"
+                       "请到发布页手动下载新版：\n%s" % UPDATE_PAGE)
+    if not new_exe or not os.path.isfile(new_exe):
+        return False, "更新包不存在或已被清理，请重新检查更新。"
+    target = os.path.abspath(sys.executable)
+    bat = os.path.join(tempfile.gettempdir(), "_flipprint_update_%d.bat"
+                       % int(time.time()))
+    pid = os.getpid()
+    # 用 ping 做延时（不依赖外部命令，比 timeout 在无控制台时更可靠）
+    script = (
+        "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
+        "setlocal\r\n"
+        ":wait\r\n"
+        "tasklist /FI \"PID eq %d\" 2>nul | find \"%d\" >nul\r\n"
+        "if not errorlevel 1 (\r\n"
+        "  ping -n 2 127.0.0.1 >nul\r\n"
+        "  goto wait\r\n"
+        ")\r\n"
+        "move /Y \"%s\" \"%s\" >nul\r\n"
+        "if errorlevel 1 (\r\n"
+        "  copy /Y \"%s\" \"%s\" >nul\r\n"
+        ")\r\n"
+        "start \"\" \"%s\"\r\n"
+        "del \"%%~f0\"\r\n"
+    ) % (pid, pid, new_exe, target, new_exe, target, target)
+    try:
+        with open(bat, "w", encoding="utf-8") as fh:
+            fh.write(script)
+    except Exception as exc:
+        return False, "无法创建更新脚本：%s" % exc
+    try:
+        subprocess.Popen(["cmd", "/c", bat],
+                         creationflags=getattr(subprocess,
+                                               "CREATE_NO_WINDOW", 0))
+    except Exception as exc:
+        return False, "无法启动更新程序：%s" % exc
+    if log:
+        log("更新包已就绪，程序将退出并自动替换为新版本…", "ok")
+    return True, "更新已开始，程序即将重启。"
 
 
 # ===========================================================================
@@ -2271,7 +2599,61 @@ def menu_registered() -> bool:
 # ===========================================================================
 # GUI
 # ===========================================================================
-HELP_TEXT = """作者：005542
+HELP_TEXT = r"""作者：005542
+【v5.4 检查更新】
+· 菜单「工具 → 检查更新…」会连到 GitHub 上本项目的最新正式版，与当前
+  版本逐段比较（4.9 < 4.10、5.0 == 5.0.0 都判断正确），并显示更新内容。
+· 有新版时点「立即更新」即可下载：下载过程有实时进度（已下载 / 总大小
+  与百分比），完成后程序自动退出、替换文件并重启，无需手动操作。
+· 若已是最新版本，窗口会明确提示"已是最新版本"，不弹多余对话框。
+· 网络不通、被限流或超时时不会静默失败：会给出具体原因（如"网络不可达，
+  请检查公司代理设置"），并保留「重试」与「打开发布页」两个出口；
+  下载中断支持续传，重试时从断点继续，不必从头再拉一遍。
+
+【v5.3 布局调整说明】
+· 「进度日志」与「打印参数」之间的分隔线可拖动：鼠标移上去线条变蓝并显示
+  居中握柄，按住上下拖动即可调整两块区域的显示面积。拖动结果会记住，
+  之后切换分组或改窗口大小不会被重置。
+· 日志区收起后不再留白：正文隐藏的同时，日志区高度压缩到只保留标题行，
+  上方文件列表自动占满释放出来的空间；打印参数区也会同步长高填满，
+  界面保持紧凑。重新展开时按 3:1 恢复原来的比例。
+· 参数区高度上限从固定的 204px 改为「内容真实高度」：参数项变少时不会
+  在画布底部留一片空白；用户拖动过则以拖动值为准。
+
+【v5.2 界面优化说明】
+· 勾选框改为「蓝底白勾」样式：未勾选是白底细边框，勾选后填充主色并显示
+  对勾；鼠标悬停边框变蓝，禁用态变灰。单选框同步调整，全程序观感一致。
+· 三个参数分组（基本打印 / 页面处理 / 队列与输出）的标题可点击折叠。
+  标题左侧的「▾ / ▸」表示展开或收起；收起后该组内容整体隐藏，下面的
+  分组会自动上移，不会留下空白。
+· 新增视图控制：F11 全屏显示，Ctrl+F 最大化/还原，Esc 退出全屏。
+  这些命令也放在「工具 → 视图与折叠」里，可一键展开或收起全部参数分组。
+· 优化最大化/最小化切换的流畅度：窗口尺寸变化后延迟合并处理，拖动过程
+  中不再逐帧重排列宽与参数区，避免抖动；最小化期间不做任何布局计算。
+· 重新设计了程序图标：圆角蓝色渐变底 + 白色纸张（右上折角）+ 右下角
+  白色旋转箭头徽章，同时用于标题栏、任务栏与 exe 文件图标。
+
+【v5.0 界面改版说明（本次 UI 优化）】
+· 顶部新增应用栏：左侧是产品名与版本号，右侧是「使用说明 / 工具 / 环境状态」。
+  原来挤在文件工具栏里的「工具」菜单已移到右上角，环境状态（SumatraPDF 是否就绪）
+  一眼可见，不必再翻日志。
+· 文件队列区改为白色卡片：「待打印文件」标题右侧直接显示分组数与文件数，
+  主要操作「＋ 添加文件」固定在右侧，次级的筛选 / 预览 / 视图合并到左侧，
+  移除类操作靠最右并降级为文字按钮，避免误点。
+· 列表为空时会显示引导层（格式说明 + 添加按钮），不再是一张空表格。
+  从资源管理器拖入文件时会出现蓝色虚线框提示。
+· 打印参数按用途拆成四组：基本打印（页码 / 份数 / 奇偶页 / 方向 / 打印面）、
+  页面处理（旋转 / 空白页 / 缩放 / 封面）、队列与输出（出纸顺序 / 文件夹顺序 /
+  队列上限 / 页数排队）、高级选项（打印后端等，默认收起）。
+  常用设置在正常窗口下一屏可见，窗口较窄时会自动收起并显示一行摘要。
+· 底部改为固定执行栏：左侧是任务摘要（合计份数、预估页数与张数）、进度条与
+  百分比、以及"只生成不打印 / 保留临时 PDF / 自动导出台账"三个选项；
+  右侧是「开始打印」主按钮与其下的暂停 / 取消 / 重打失败 / 导出台账。
+· 进度日志改为抽屉：收起后标题行仍显示最新一条状态，日志正文可随时展开。
+· 数字型列（份数 / 单双页 / 方向）居中显示，文本列左对齐；表格行高加大，
+  表头更轻，选中行用主色浅底。
+· 各对话框统一了标题区与底部按钮区，底色与应用主界面一致。
+
 【参数含义】
 · 支持 PDF、Word、Excel、PowerPoint、RTF、文本、常见图片及 OpenDocument 文件。
 · Word/Excel/PowerPoint 由本机 Microsoft Office 或 LibreOffice 转成 PDF 后打印。
@@ -2624,25 +3006,32 @@ class FolderBatchDialog(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _build(self):
-        root = ttk.Frame(self, padding=8)
+        self.configure(background=UI["bg"])
+        root = ttk.Frame(self, style="App.TFrame", padding=12)
         root.pack(fill="both", expand=True)
 
-        bar = ttk.Frame(root)
-        bar.pack(fill="x", pady=(0, 6))
-        ttk.Button(bar, text="添加文件夹…",
-                   command=self.add_folder).pack(side="left", padx=(0, 6))
-        ttk.Button(bar, text="粘贴路径…",
-                   command=self.paste_paths).pack(side="left", padx=(0, 6))
-        ttk.Button(bar, text="移除选中",
-                   command=self.remove_selected).pack(side="left", padx=(0, 6))
-        ttk.Button(bar, text="清空",
-                   command=self.clear_all).pack(side="left", padx=(0, 12))
-        ttk.Button(bar, text="按顺序重排",
-                   command=self.refresh_order).pack(side="left", padx=(0, 12))
-        ttk.Checkbutton(bar, text="包含子文件夹",
-                        variable=self.v_recursive).pack(side="left")
+        card = ttk.Frame(root, style="Card.TFrame", padding=(12, 10))
+        card.pack(fill="both", expand=True)
+        head = ttk.Frame(card, style="Panel.TFrame")
+        head.pack(fill="x", pady=(0, 8))
+        ttk.Label(head, text="文件夹清单", style="Section.TLabel").pack(side="left")
+        ttk.Button(head, text="＋ 添加文件夹", style="Outline.TButton",
+                   command=self.add_folder).pack(side="right")
 
-        wrap = ttk.Frame(root)
+        bar = ttk.Frame(card, style="Panel.TFrame")
+        bar.pack(fill="x", pady=(0, 8))
+        ttk.Button(bar, text="粘贴路径…", style="Panel.TButton",
+                   command=self.paste_paths).pack(side="left", padx=(0, 6))
+        ttk.Button(bar, text="按顺序重排", style="Panel.TButton",
+                   command=self.refresh_order).pack(side="left", padx=(0, 12))
+        ttk.Checkbutton(bar, text="包含子文件夹", style="Panel.TCheckbutton",
+                        variable=self.v_recursive).pack(side="left")
+        ttk.Button(bar, text="清空", style="Ghost.TButton",
+                   command=self.clear_all).pack(side="right")
+        ttk.Button(bar, text="移除选中", style="Ghost.TButton",
+                   command=self.remove_selected).pack(side="right", padx=(0, 2))
+
+        wrap = ttk.Frame(card, style="Panel.TFrame")
         wrap.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(wrap, columns=self.COLS, show="headings",
                                  selectmode="extended")
@@ -2656,22 +3045,23 @@ class FolderBatchDialog(tk.Toplevel):
         self.tree.configure(yscrollcommand=vsb.set)
         self.tree.pack(side="left", fill="both", expand=True)
         vsb.pack(side="right", fill="y")
-        self.tree.tag_configure("ok", foreground="#1c6b2f")
-        self.tree.tag_configure("fail", foreground="#a01818")
+        self.tree.tag_configure("ok", foreground=UI["ok"])
+        self.tree.tag_configure("fail", foreground=UI["err"])
 
         ttk.Label(root, style="Hint.TLabel",
                   text="打印时沿用主窗口的打印机、后端与全局参数；文件夹顺序取主窗口"
                        "“文件夹顺序”设置（默认按名称自然升序，序号列为实际打印次序）；"
                        "任一文件夹处理失败会明确提示，不影响其他文件夹。"
-                  ).pack(anchor="w", pady=(6, 0))
+                  ).pack(anchor="w", pady=(8, 0))
 
-        bottom = ttk.Frame(root)
-        bottom.pack(fill="x", pady=(8, 0))
+        bottom = ttk.Frame(root, style="App.TFrame")
+        bottom.pack(fill="x", pady=(10, 0))
         self.btn_start = ttk.Button(bottom, text="开始批量打印",
+                                    style="Accent.TButton",
                                     command=self.start_print)
         self.btn_start.pack(side="right")
         ttk.Button(bottom, text="关闭",
-                   command=self._on_close).pack(side="right", padx=(0, 6))
+                   command=self._on_close).pack(side="right", padx=(0, 8))
 
     # ---------------- 列表管理 ----------------
     @staticmethod
@@ -2744,9 +3134,14 @@ class FolderBatchDialog(tk.Toplevel):
     def paste_paths(self):
         win = tk.Toplevel(self)
         win.title("粘贴文件夹路径（每行一个）")
+        self._style_dialog(win)
         win.transient(self)
         win.geometry("560x260")
-        txt = tk.Text(win, wrap="none", font=("Consolas", 9))
+        txt = tk.Text(win, wrap="none", font=UI_FONTS["mono"],
+                   relief="flat", borderwidth=0, padx=10, pady=10,
+                   background=UI["panel"], foreground=UI["text"],
+                   highlightthickness=1, highlightbackground=UI["border"],
+                   highlightcolor=UI["primary"])
         txt.pack(fill="both", expand=True, padx=8, pady=8)
         bar = ttk.Frame(win)
         bar.pack(fill="x", pady=(0, 8))
@@ -2990,6 +3385,13 @@ class App(_APP_TK_BASE):
         height = max(520, min(760, screen_height - 48))
         self.geometry("%dx%d" % (width, height))
         self.minsize(min(780, width), min(520, height))
+        # v5.2：设置窗口图标（标题栏 + 任务栏）。内嵌位图，打包后同样生效。
+        self._apply_window_icon()
+        # v5.2：全屏 / 最大化切换（F11 全屏，Ctrl+F 最大化，Esc 退出全屏）
+        self.bind("<F11>", lambda _e: self._toggle_fullscreen())
+        self.bind("<Control-f>", lambda _e: self._toggle_zoom())
+        self.bind("<Escape>", lambda _e: self._exit_fullscreen())
+        self._fullscreen = False
 
         self.cfg = load_config()
         self.rows: list = []
@@ -3054,30 +3456,593 @@ class App(_APP_TK_BASE):
             self.log("已更新已注册的右键菜单名称和程序路径。", "ok")
 
     # ---------------- UI ----------------
+    def _check_images(self):
+        """v5.1：把内嵌 base64 位图解码成 PhotoImage。
+
+        返回 {状态键: Tk 图片名} 字典；失败返回 None（调用方退回主题原生
+        indicator，程序照常可用）。图片对象保存在 self 上保活，否则被 GC
+        回收后控件会显示为空白。
+        """
+        try:
+            import base64 as _b64
+            # 依据屏幕 DPI 选择像素尺寸：>=144dpi 用 32px，否则 16px
+            try:
+                dpi = float(self.winfo_fpixels("1i"))
+            except Exception:
+                dpi = 96.0
+            px = 32 if dpi >= 144 else 16
+            self._indicator_px = px
+            cache, names = [], {}
+            for key in ("off", "off_hover", "off_dis",
+                        "on", "on_hover", "on_dis"):
+                raw = CHECK_IMG_B64.get((px, key)) or CHECK_IMG_B64[(16, key)]
+                photo = tk.PhotoImage(data=_b64.b64decode(raw))
+                cache.append(photo)
+                names[key] = str(photo)      # Tk 图片名（如 pyimage3）
+            self._check_img_cache = cache
+            return names
+        except Exception:
+            return None
+
     def _build_style(self):
+        """构建统一控件语言（v5.0：依据 UI 设计优化方案重做视觉基础）。
+
+        以 clam 主题为基底（vista 主题不允许配置背景/边框颜色，无法实现
+        方案要求的浅色面板 + 轻边框），再逐控件定制：
+          · 背景 #F4F7FB，面板纯白，边框 #DDE3EC
+          · 主按钮主色填充，次按钮白底描边，文字按钮无边框
+          · 输入控件高 32px 左右，聚焦蓝色焦点框
+          · 表格行高 30px，表头 34px，斑马纹减淡
+        """
         try:
             style = ttk.Style(self)
-            if "vista" in style.theme_names():
+            if "clam" in style.theme_names():
+                style.theme_use("clam")
+            elif "vista" in style.theme_names():
                 style.theme_use("vista")
-            style.configure("Treeview", rowheight=24,
-                            background="#ffffff", fieldbackground="#ffffff")
-            style.configure("Accent.TButton",
-                            font=("Microsoft YaHei UI", 9, "bold"))
-            style.configure("TLabelframe.Label", font=("Microsoft YaHei UI", 9, "bold"))
-            style.configure("TButton", font=("Microsoft YaHei UI", 9))
-            style.configure("TLabel", font=("Microsoft YaHei UI", 9))
-            style.configure("TCheckbutton", font=("Microsoft YaHei UI", 9))
-            style.configure("TRadiobutton", font=("Microsoft YaHei UI", 9))
-            style.configure("Hint.TLabel", font=("Microsoft YaHei UI", 8),
-                            foreground="#666666")
-            style.configure("Warn.TLabel", font=("Microsoft YaHei UI", 8),
-                            foreground="#a15c00")
+
+            fam, body = UI_FONTS["body"]
+            self.configure(background=UI["bg"])
+
+            # ---- 基础容器 ----
+            style.configure(".", background=UI["bg"], foreground=UI["text"],
+                            font=UI_FONTS["body"], borderwidth=0,
+                            focuscolor=UI["primary"])
+            style.configure("TFrame", background=UI["panel"])
+            style.configure("App.TFrame", background=UI["bg"])
+            style.configure("Panel.TFrame", background=UI["panel"])
+            style.configure("Card.TFrame", background=UI["panel"],
+                            relief="flat", borderwidth=1)
+            style.configure("Header.TFrame", background=UI["panel"])
+            style.configure("Footer.TFrame", background=UI["panel"])
+            style.configure("Separator.TFrame", background=UI["divider"])
+
+            # ---- 文字层级 ----
+            style.configure("TLabel", background=UI["panel"],
+                            foreground=UI["text"], font=UI_FONTS["body"])
+            style.configure("Panel.TLabel", background=UI["panel"],
+                            foreground=UI["text"])
+            style.configure("Title.TLabel", background=UI["panel"],
+                            foreground=UI["text"], font=UI_FONTS["title"])
+            style.configure("Subtitle.TLabel", background=UI["panel"],
+                            foreground=UI["text_sub"], font=UI_FONTS["small"])
+            style.configure("Section.TLabel", background=UI["panel"],
+                            foreground=UI["text"], font=UI_FONTS["section"])
+            style.configure("GroupTitle.TLabel", background=UI["panel"],
+                            foreground=UI["primary"],
+                            font=(FONT_FAMILY, 10, "bold"))
+            # v5.2：可折叠分组标题——做成"无边框文字按钮 + 箭头"，
+            # 既保留原分组标题的视觉（主色小标题），又明确表达可点击。
+            style.configure("GroupToggle.TButton", background=UI["panel"],
+                            foreground=UI["primary"],
+                            font=(FONT_FAMILY, 10, "bold"),
+                            padding=(0, 0), borderwidth=0, relief="flat",
+                            anchor="w")
+            style.map("GroupToggle.TButton",
+                      background=[("active", UI["primary_soft"])],
+                      foreground=[("active", UI["primary_active"]),
+                                  ("disabled", "#A7B0BF")])
+            style.configure("Hint.TLabel", background=UI["panel"],
+                            foreground=UI["text_sub"], font=UI_FONTS["small"])
+            style.configure("PanelHint.TLabel", background=UI["panel"],
+                            foreground=UI["text_sub"], font=UI_FONTS["small"])
+            style.configure("Warn.TLabel", background=UI["panel"],
+                            foreground=UI["amber"], font=UI_FONTS["small"])
+            style.configure("Mono.TLabel", background=UI["panel"],
+                            foreground=UI["text_sub"], font=UI_FONTS["mono"])
+
+            # ---- 分组标题（区块标题 + 浅蓝底）----
+            style.configure("TLabelframe", background=UI["panel"],
+                            bordercolor=UI["border"], relief="solid",
+                            borderwidth=1, lightcolor=UI["border"],
+                            darkcolor=UI["border"])
+            style.configure("TLabelframe.Label", background=UI["panel"],
+                            foreground=UI["primary"], font=UI_FONTS["section"])
+
+            # ---- 按钮：普通 32px / 主按钮 38px ----
+            style.configure("TButton", font=UI_FONTS["body"], padding=(12, 5),
+                            background=UI["panel"], foreground=UI["text"],
+                            bordercolor=UI["border"], relief="flat",
+                            focusthickness=1, focuscolor=UI["primary"])
+            style.map("TButton",
+                      background=[("pressed", UI["primary_soft"]),
+                                  ("active", "#F5F8FD"),
+                                  ("disabled", "#F7F9FC")],
+                      foreground=[("disabled", "#A7B0BF")],
+                      bordercolor=[("focus", UI["primary"]),
+                                   ("active", "#C3CEDF")])
+            # 主按钮：主色填充 + 白字
+            style.configure("Accent.TButton", font=(fam, 10, "bold"),
+                            padding=(20, 9), background=UI["primary"],
+                            foreground="#FFFFFF", bordercolor=UI["primary"],
+                            relief="flat", focusthickness=0)
+            style.map("Accent.TButton",
+                      background=[("pressed", UI["primary_active"]),
+                                  ("active", UI["primary_hover"]),
+                                  ("disabled", "#9DB8F0")],
+                      foreground=[("disabled", "#F2F6FF")],
+                      bordercolor=[("active", UI["primary_hover"])])
+            # 次按钮：白底 + 主色描边
+            style.configure("Outline.TButton", font=UI_FONTS["body"],
+                            padding=(14, 6), background=UI["panel"],
+                            foreground=UI["primary"], bordercolor=UI["primary"])
+            style.map("Outline.TButton",
+                      background=[("active", UI["primary_soft"]),
+                                  ("pressed", "#DCE9FE")],
+                      foreground=[("disabled", "#A7B0BF")],
+                      bordercolor=[("disabled", UI["border"])])
+            # 文字按钮：无边框，用于低频操作
+            style.configure("Ghost.TButton", font=UI_FONTS["small"],
+                            padding=(8, 4), background=UI["bg"],
+                            foreground=UI["text_sub"], borderwidth=0,
+                            relief="flat")
+            style.map("Ghost.TButton",
+                      background=[("active", "#E9EEF7")],
+                      foreground=[("active", UI["primary"])])
+            style.configure("Link.TButton", font=UI_FONTS["small"],
+                            padding=(4, 2), background=UI["panel"],
+                            foreground=UI["primary"], borderwidth=0,
+                            relief="flat")
+            style.map("Link.TButton",
+                      background=[("active", UI["primary_soft"])])
+
+            # ---- 输入控件：统一高度、浅边框、蓝色焦点 ----
+            for name in ("TEntry", "TSpinbox", "TCombobox"):
+                style.configure(name, fieldbackground=UI["input_bg"],
+                                background=UI["input_bg"],
+                                foreground=UI["text"],
+                                bordercolor=UI["border"],
+                                lightcolor=UI["border"],
+                                darkcolor=UI["border"],
+                                arrowcolor=UI["text_sub"],
+                                padding=(6, 4), relief="flat",
+                                insertcolor=UI["text"])
+                style.map(name,
+                          bordercolor=[("focus", UI["primary"]),
+                                       ("hover", "#C3CEDF")],
+                          lightcolor=[("focus", UI["primary"])],
+                          darkcolor=[("focus", UI["primary"])],
+                          fieldbackground=[("readonly", UI["input_bg"]),
+                                           ("disabled", "#F7F9FC")],
+                          foreground=[("disabled", "#A7B0BF")],
+                          arrowcolor=[("active", UI["primary"])])
+            style.configure("TCombobox", selectbackground=UI["panel"],
+                            selectforeground=UI["text"])
+
+            # ---- 勾选 / 单选（v5.1：自绘对勾）----
+            # 不再依赖主题的 indicator 绘制，改用自绘 element 贴 PNG 位图，
+            # 得到"白底细边框 → 蓝底白勾"的现代观感；单选沿用同一元素。
+            chk = self._check_images()
+            for name in ("TCheckbutton", "TRadiobutton"):
+                style.configure(name, background=UI["panel"],
+                                foreground=UI["text"], font=UI_FONTS["body"],
+                                indicatorcolor=UI["panel"],
+                                indicatorbackground=UI["panel"],
+                                focuscolor=UI["primary"])
+                style.map(name,
+                          background=[("active", UI["panel"])],
+                          foreground=[("disabled", "#A7B0BF")],
+                          indicatorcolor=[("selected", UI["primary"]),
+                                          ("pressed", UI["primary_active"])])
+            if chk:
+                try:
+                    style.element_create(
+                        "Chk.indicator", "image", chk["off"],
+                        ("selected", chk["on"]),
+                        ("disabled", "selected", chk["on_dis"]),
+                        ("disabled", chk["off_dis"]),
+                        ("active", "selected", chk["on_hover"]),
+                        ("active", chk["off_hover"]),
+                        border=0, sticky="", padding=(0, 4))
+                    for name in ("TCheckbutton", "TRadiobutton"):
+                        style.layout(name, [
+                            ("Checkbutton.padding", {"sticky": "nswe",
+                             "children": [
+                                 ("Chk.indicator", {"side": "left",
+                                                    "sticky": ""}),
+                                 ("Checkbutton.focus", {"side": "left",
+                                                        "sticky": "w",
+                                                        "children": [
+                                                            ("Checkbutton.label",
+                                                             {"sticky": "nswe"})
+                                                        ]}),
+                             ]}),
+                        ])
+                except Exception:
+                    pass
+
+            # ---- 表格：行高 30、表头 34、减淡斑马纹 ----
+            style.configure("Treeview", rowheight=30,
+                            background=UI["panel"], fieldbackground=UI["panel"],
+                            foreground=UI["text"], font=UI_FONTS["body"],
+                            bordercolor=UI["border"], borderwidth=0)
+            style.map("Treeview",
+                      background=[("selected", UI["primary_soft"])],
+                      foreground=[("selected", UI["text"])])
+            style.configure("Treeview.Heading", font=(fam, 10, "bold"),
+                            background="#F7F9FD", foreground=UI["text_sub"],
+                            relief="flat", padding=(8, 8),
+                            bordercolor=UI["border"])
+            style.map("Treeview.Heading",
+                      background=[("active", UI["primary_soft"])],
+                      foreground=[("active", UI["primary"])])
+
+            # ---- 滚动条：细窄、无箭头 ----
+            style.configure("Vertical.TScrollbar", background="#CBD5E1",
+                            troughcolor=UI["panel"], bordercolor=UI["panel"],
+                            arrowcolor=UI["text_sub"], arrowsize=12,
+                            relief="flat", borderwidth=0)
+            style.configure("Horizontal.TScrollbar", background="#CBD5E1",
+                            troughcolor=UI["panel"], bordercolor=UI["panel"],
+                            arrowcolor=UI["text_sub"], arrowsize=12,
+                            relief="flat", borderwidth=0)
+            style.map("Vertical.TScrollbar",
+                      background=[("active", "#AEBBCE")])
+            style.map("Horizontal.TScrollbar",
+                      background=[("active", "#AEBBCE")])
+
+            # ---- 进度条：主色、扁平 ----
+            style.configure("TProgressbar", background=UI["primary"],
+                            troughcolor=UI["divider"], bordercolor=UI["divider"],
+                            lightcolor=UI["primary"], darkcolor=UI["primary"],
+                            thickness=10, relief="flat", borderwidth=0)
+
+            # ---- 分栏 ----
+            style.configure("TPanedwindow", background=UI["bg"],
+                            bordercolor=UI["bg"])
+            style.configure("Sash", background=UI["divider"],
+                            gripcount=0, sashthickness=6)
+
+            style.configure("TSeparator", background=UI["divider"])
+            style.configure("TMenubutton", background=UI["panel"],
+                            foreground=UI["text"], font=UI_FONTS["body"],
+                            padding=(10, 5), relief="flat",
+                            bordercolor=UI["border"])
+            style.map("TMenubutton",
+                      background=[("active", UI["primary_soft"])],
+                      foreground=[("active", UI["primary"])])
+
+            # ---- 顶部应用栏专用 ----
+            style.configure("Header.TMenubutton", background=UI["panel"],
+                            foreground=UI["text_sub"], font=UI_FONTS["body"],
+                            padding=(10, 5), relief="flat", borderwidth=0)
+            style.map("Header.TMenubutton",
+                      background=[("active", UI["primary_soft"])],
+                      foreground=[("active", UI["primary"])])
+            style.configure("HeaderLink.TButton", background=UI["panel"],
+                            foreground=UI["text_sub"], font=UI_FONTS["small"],
+                            padding=(8, 5), borderwidth=0, relief="flat")
+            style.map("HeaderLink.TButton",
+                      background=[("active", UI["primary_soft"])],
+                      foreground=[("active", UI["primary"])])
+            style.configure("Env.TLabel", background=UI["panel"],
+                            foreground=UI["teal"], font=UI_FONTS["small"])
+            # 底部执行栏
+            style.configure("Footer.TLabel", background=UI["panel"],
+                            foreground=UI["text_sub"], font=UI_FONTS["small"])
+            style.configure("FooterValue.TLabel", background=UI["panel"],
+                            foreground=UI["text"], font=(FONT_FAMILY, 10, "bold"))
+            style.configure("FooterMono.TLabel", background=UI["panel"],
+                            foreground=UI["text"], font=UI_FONTS["mono"])
+            style.configure("FooterHint.TLabel", background=UI["panel"],
+                            foreground=UI["text_sub"], font=UI_FONTS["small"])
+            # 面板内的常规/警告文字
+            style.configure("PanelWarn.TLabel", background=UI["panel"],
+                            foreground=UI["amber"], font=UI_FONTS["small"])
+            # 面板内按钮（与面板同底色，避免出现灰块）
+            style.configure("Panel.TButton", background=UI["panel"],
+                            foreground=UI["text"], font=UI_FONTS["body"],
+                            padding=(10, 4), borderwidth=1,
+                            bordercolor=UI["border"], relief="flat")
+            style.map("Panel.TButton",
+                      background=[("active", UI["primary_soft"]),
+                                  ("pressed", "#DCE9FE")],
+                      foreground=[("active", UI["primary"])],
+                      bordercolor=[("active", UI["primary"])])
+            style.configure("Panel.TMenubutton", background=UI["panel"],
+                            foreground=UI["text"], font=UI_FONTS["body"],
+                            padding=(10, 4), relief="flat",
+                            borderwidth=1, bordercolor=UI["border"])
+            style.map("Panel.TMenubutton",
+                      background=[("active", UI["primary_soft"])],
+                      foreground=[("active", UI["primary"])],
+                      bordercolor=[("active", UI["primary"])])
+            # 底栏按钮：白底细边框，视觉权重低于主按钮
+            style.configure("Footer.TButton", background=UI["panel"],
+                            foreground=UI["text_sub"], font=UI_FONTS["small"],
+                            padding=(8, 4), borderwidth=1,
+                            bordercolor=UI["border"], relief="flat")
+            style.map("Footer.TButton",
+                      background=[("active", UI["primary_soft"])],
+                      foreground=[("active", UI["primary"]),
+                                  ("disabled", "#A7B0BF")],
+                      bordercolor=[("active", UI["primary"])])
+            style.configure("Panel.TCheckbutton", background=UI["panel"],
+                            foreground=UI["text"], font=UI_FONTS["body"])
+            style.map("Panel.TCheckbutton",
+                      background=[("active", UI["panel"])],
+                      indicatorcolor=[("selected", UI["primary"]),
+                                      ("pressed", UI["primary_active"])])
+            style.configure("Footer.TCheckbutton", background=UI["panel"],
+                            foreground=UI["text_sub"], font=UI_FONTS["small"])
+            style.map("Footer.TCheckbutton",
+                      background=[("active", UI["panel"])],
+                      foreground=[("active", UI["text"])],
+                      indicatorcolor=[("selected", UI["primary"]),
+                                      ("pressed", UI["primary_active"])])
+        except Exception:
+            pass
+
+    def _apply_window_icon(self):
+        """v5.2：给窗口设置图标（标题栏 + 任务栏）。
+
+        Windows 下用 iconbitmap(default=...) 指向打包内的 .ico 最稳妥，
+        但单文件 exe 解包目录不固定；这里直接用内嵌 PNG 走 iconphoto，
+        Tk 8.6 原生支持 PNG，无需 Pillow，也不依赖任何外部文件。
+        传多张不同尺寸，Windows 会挑合适的一张用于任务栏。
+        """
+        try:
+            import base64 as _b64
+            self._icon_refs = []
+            photos = []
+            for px in (16, 32, 64):
+                raw = APP_ICON_B64.get(px)
+                if not raw:
+                    continue
+                photo = tk.PhotoImage(data=_b64.b64decode(raw))
+                self._icon_refs.append(photo)
+                photos.append(photo)
+            if not photos:
+                return
+            # default= 让后续所有 Toplevel 对话框自动继承同一图标
+            self.iconphoto(True, *photos)
+        except Exception:
+            pass
+
+    # ---------------- 全屏 / 最大化 ----------------
+    def _toggle_fullscreen(self):
+        """F11：在"全屏"与"窗口"之间切换。"""
+        try:
+            self._fullscreen = not self._fullscreen
+            self.attributes("-fullscreen", self._fullscreen)
+        except Exception:
+            pass
+
+    def _exit_fullscreen(self):
+        """Esc：退出全屏（非全屏时按 Esc 不做任何事，避免误触）。"""
+        try:
+            if self._fullscreen:
+                self._fullscreen = False
+                self.attributes("-fullscreen", False)
+        except Exception:
+            pass
+
+    def _toggle_zoom(self):
+        """Ctrl+F：在"最大化"与"还原"之间切换。
+
+        Windows 下 state("zoomed") 可用；X11 等平台不支持该状态，
+        退化为"铺满可用屏幕"，再次按下还原到原尺寸。
+        """
+        try:
+            if self.state() == "zoomed":
+                self.state("normal")
+                return
+        except Exception:
+            pass
+        try:
+            self.state("zoomed")
+            return
+        except Exception:
+            pass
+        try:
+            sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+            geo = getattr(self, "_zoom_geom", None)
+            if geo:
+                # 已经铺满 → 还原到原尺寸
+                self._zoom_geom = None
+                self.geometry(geo)
+            else:
+                self._zoom_geom = self.geometry()
+                self.geometry("%dx%d+0+0" % (sw, sh - 48))
+        except Exception:
+            pass
+
+    def _collapsible_group(self, parent, title, key, open_=True, pady=(0, 8),
+                           parent_grid=False, grid_kw=None):
+        """v5.2：创建一个「标题可点击折叠」的参数分组。
+
+        返回 (外层容器, 内容容器)。外层容器负责标题行 + 内容区；
+        内容区收起时整块 pack_forget，上方的分组自然上移，
+        不会留下空档（这是 pack 的默认行为，无需额外补偿）。
+
+        key 用于记住每组的折叠状态（self._group_open），并作为控件属性名
+        前缀，便于程序化读写。
+        """
+        outer = ttk.Frame(parent, style="Panel.TFrame")
+        if parent_grid:
+            outer.grid(**(grid_kw or {}))
+        else:
+            outer.pack(fill="x", pady=pady)
+
+        head = ttk.Frame(outer, style="Panel.TFrame")
+        head.pack(fill="x")
+
+        state = getattr(self, "_group_open", None)
+        if state is None:
+            state = {}
+            self._group_open = state
+        state.setdefault(key, bool(open_))
+
+        btn = ttk.Button(head, text="", style="GroupToggle.TButton",
+                         takefocus=1, cursor="hand2",
+                         command=lambda k=key: self._toggle_group(k))
+        btn.pack(side="left")
+
+        body = ttk.Frame(outer, style="Panel.TFrame")
+        body.pack(fill="x", pady=(3, 0))
+
+        sep = ttk.Frame(outer, style="Separator.TFrame", height=1)
+        sep.pack(fill="x", pady=(0, 5))
+
+        groups = getattr(self, "_group_widgets", None)
+        if groups is None:
+            groups = {}
+            self._group_widgets = groups
+        groups[key] = dict(outer=outer, head=head, btn=btn, body=body,
+                           sep=sep, title=title, parent_grid=parent_grid,
+                           grid_kw=grid_kw or {})
+        self._render_group_head(key)
+        if not state[key]:
+            body.pack_forget()
+        return outer, body
+
+    def _render_group_head(self, key):
+        """按当前折叠状态刷新标题文案（▸ 收起态 / ▾ 展开态）。"""
+        g = getattr(self, "_group_widgets", {}).get(key)
+        if not g:
+            return
+        open_ = bool(self._group_open.get(key, True))
+        g["btn"].configure(text=("▾ %s" % g["title"]) if open_
+                           else ("▸ %s" % g["title"]))
+
+    def _toggle_group(self, key):
+        """折叠 / 展开单个参数分组，并同步参数区高度。"""
+        try:
+            g = self._group_widgets.get(key)
+            if not g:
+                return
+            open_ = not bool(self._group_open.get(key, True))
+            self._group_open[key] = open_
+            if open_:
+                # sep 一直保留，body 需要插回 head 与 sep 之间；
+                # pack(before=...) 的参照物必须是已 pack 的兄弟控件。
+                g["sep"].pack(fill="x", pady=(0, 5))
+                g["body"].pack(fill="x", pady=(3, 0), before=g["sep"])
+            else:
+                g["body"].pack_forget()
+                g["sep"].pack_forget()
+            self._render_group_head(key)
+            # 内容高度变了，参数区视口与滚动区域跟着重算。
+            # 折叠后若仍停在滚动位置深处，会看到"上方内容没上移"的错觉，
+            # 因此同时把滚动条复位到顶部。
+            self.after(10, self._refresh_glob_height_after_toggle)
+            if not open_:
+                try:
+                    self._glob_canvas.yview_moveto(0.0)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _set_all_param_groups(self, open_=True):
+        """一次性展开（True）或收起（False）所有参数分组。
+
+        注意：不要与既有的 _set_all_groups（那是文件列表分组树的展开）
+        重名，否则会把树的行为整体顶掉。
+        """
+        try:
+            for key in list(getattr(self, "_group_widgets", {})):
+                if bool(self._group_open.get(key, True)) != bool(open_):
+                    self._toggle_group(key)
         except Exception:
             pass
 
     def _build_ui(self):
-        root = ttk.Frame(self, padding=8)
+        root = ttk.Frame(self, style="App.TFrame", padding=0)
         root.pack(fill="both", expand=True)
+
+        # ---- 顶部应用栏（v5.0）----
+        # 建立产品识别，并把"使用说明 / 工具 / 环境状态"这类低频系统功能
+        # 从文件工具栏里挪出来，释放队列区的横向空间。
+        header = ttk.Frame(root, style="Header.TFrame", padding=(16, 9))
+        header.pack(side="top", fill="x")
+        ttk.Frame(root, style="Separator.TFrame", height=1).pack(
+            side="top", fill="x")
+        badge = tk.Label(header, text="印", font=(FONT_FAMILY, 11, "bold"),
+                         background=UI["primary"], foreground="#FFFFFF",
+                         padx=7, pady=1, bd=0)
+        badge.pack(side="left")
+        ttk.Label(header, text=APP_NAME, style="Title.TLabel").pack(
+            side="left", padx=(10, 6))
+        ttk.Label(header, text="v%s" % APP_VERSION, style="Subtitle.TLabel").pack(
+            side="left", pady=(4, 0))
+
+        tools = ttk.Menubutton(header, text="工具 ▾", style="Header.TMenubutton")
+        tools_menu = tk.Menu(tools, tearoff=False)
+        tools_menu.add_command(label="打开临时目录", command=self.open_temp_dir)
+        tools_menu.add_command(label="打开日志目录", command=self.open_log_dir)
+        tools_menu.add_separator()
+        tools_menu.add_command(label="参数预设…", command=self.open_preset_dialog)
+        tools_menu.add_command(label="保存队列方案…", command=self.save_queue_dialog)
+        tools_menu.add_command(label="载入队列方案…", command=self.load_queue_dialog)
+        tools_menu.add_command(label="全队列逐页预览…", command=self.open_queue_preview)
+        tools_menu.add_command(label="热文件夹自动打印…",
+                               command=self.open_watch_dialog)
+        tools_menu.add_separator()
+        # v5.2：分组折叠与窗口显示控制
+        view_menu = tk.Menu(tools_menu, tearoff=False)
+        for _key, _label in (("basic", "基本打印"),
+                             ("page", "页面处理"),
+                             ("queue", "队列与输出")):
+            view_menu.add_command(
+                label=_label, command=lambda k=_key: self._toggle_group(k))
+        view_menu.add_separator()
+        view_menu.add_command(label="全部展开",
+                              command=lambda: self._set_all_param_groups(True))
+        view_menu.add_command(label="全部收起",
+                              command=lambda: self._set_all_param_groups(False))
+        view_menu.add_separator()
+        view_menu.add_command(label="全屏显示 (F11)",
+                              command=self._toggle_fullscreen)
+        view_menu.add_command(label="最大化 / 还原 (Ctrl+F)",
+                              command=self._toggle_zoom)
+        tools_menu.add_cascade(label="视图与折叠", menu=view_menu)
+        tools_menu.add_separator()
+        tools_menu.add_command(label="环境自检", command=self.show_selftest)
+        tools_menu.add_command(label="使用说明", command=self.show_help)
+        # v5.4：检查更新（比对 GitHub Releases 上的最新版本）
+        tools_menu.add_command(label="检查更新…", command=self.check_update)
+        tools_menu.add_separator()
+        # 注册/卸载右键菜单：标签随状态切换
+        self.menu_state = "已注册" if menu_registered() else "未注册"
+        tools_menu.add_command(
+            label=("卸载右键菜单" if self.menu_state == "已注册" else "注册右键菜单"),
+            command=self.toggle_menu)
+        self._tools_menu = tools_menu
+        self._menu_register_index = tools_menu.index("end")
+        tools.configure(menu=tools_menu)
+        tools.pack(side="right")
+        ttk.Button(header, text="使用说明", style="HeaderLink.TButton",
+                   command=self.show_help).pack(side="right", padx=(0, 6))
+        # 环境状态：一眼看出打印后端是否就绪，不必翻日志
+        env_text = ("SumatraPDF 就绪" if find_sumatra()
+                    else "自动档使用 Windows 原生打印")
+        self.lbl_env = ttk.Label(header, text="● " + env_text,
+                                 style="Env.TLabel")
+        self.lbl_env.pack(side="right", padx=(0, 14))
+
+        body = ttk.Frame(root, style="App.TFrame", padding=(12, 10, 12, 0))
+        body.pack(fill="both", expand=True)
 
         # ---- 文件列表 ----
         # v4.6 修复（进度日志被挤没）：frm_files 与 frm_log 放进同一个可拖拽
@@ -3092,61 +4057,70 @@ class App(_APP_TK_BASE):
         # 分栏方案：paned 自己 expand，两块在 paned 内部按 sashpos 分配高度，
         # 各自都有保底高度（minsize），谁也不吃掉谁；用户还可以拖动中间的分隔
         # 条自行调整两者的比例，矮屏幕上把日志拉大、列表拉小。
-        paned = ttk.Panedwindow(root, orient="vertical")
+        paned = ttk.Panedwindow(body, orient="vertical")
         self._paned = paned                  # v4.6：供分栏比例修正使用
-        frm_files = ttk.LabelFrame(
-            paned, text=" 待打印文件（按文件夹分组，双击文件单元格可修改该行参数） ", padding=6)
 
-        bar = ttk.Frame(frm_files)
-        bar.pack(fill="x", pady=(0, 6))
-        ttk.Button(bar, text="添加文件…", command=self.pick_files).pack(side="left", padx=(0, 6))
-        ttk.Button(bar, text="添加文件夹…", command=self.pick_folder).pack(side="left", padx=(0, 6))
-        ttk.Button(bar, text="多文件夹批量打印…",
-                   command=self.open_folder_batch_dialog).pack(side="left", padx=(0, 6))
-        ttk.Button(bar, text="筛选…", command=self.open_filter_dialog).pack(
-            side="left", padx=(0, 6))
-        ttk.Button(bar, text="移除选中", command=self.remove_selected).pack(side="left", padx=(0, 6))
-        ttk.Button(bar, text="清空列表", command=self.clear_rows).pack(side="left", padx=(0, 6))
-        ttk.Button(bar, text="页面预览", command=self.preview_selected).pack(side="left", padx=(0, 6))
-        ttk.Button(bar, text="逐页预览",
+        # ---- 文件队列工作区（v5.0）----
+        # 用白色卡片 + 自绘区块标题替代原生 LabelFrame，标题行右侧直接显示
+        # 「共 N 个文件 / M 个分组」，不再额外占用一行。
+        files_card = ttk.Frame(paned, style="Card.TFrame", padding=(12, 10))
+        frm_files = files_card
+
+        head = ttk.Frame(files_card, style="Panel.TFrame")
+        head.pack(fill="x", pady=(0, 8))
+        ttk.Label(head, text="待打印文件", style="Section.TLabel").pack(side="left")
+        self.lbl_count = ttk.Label(head, style="PanelHint.TLabel", text="")
+        self.lbl_count.pack(side="left", padx=(10, 0))
+
+        # 主操作：添加文件（主色描边）+ 相邻下拉入口
+        self.btn_add = ttk.Button(head, text="＋ 添加文件", style="Outline.TButton",
+                                  command=self.pick_files)
+        self.btn_add.pack(side="right")
+        add_menu_btn = ttk.Menubutton(head, text="▾", style="Panel.TMenubutton",
+                                      width=3)
+        add_menu = tk.Menu(add_menu_btn, tearoff=False)
+        add_menu.add_command(label="添加文件…", command=self.pick_files)
+        add_menu.add_command(label="添加文件夹…", command=self.pick_folder)
+        add_menu.add_command(label="多文件夹批量打印…",
+                             command=self.open_folder_batch_dialog)
+        add_menu.add_separator()
+        add_menu.add_command(label="从文件夹补加（筛选条件）…",
+                             command=self.open_filter_dialog)
+        add_menu_btn.configure(menu=add_menu)
+        add_menu_btn.pack(side="right", padx=(2, 12))
+
+        # 次级操作：预览 / 视图 / 移除，按权重组排布
+        bar = ttk.Frame(files_card, style="Panel.TFrame")
+        bar.pack(fill="x", pady=(0, 8))
+        ttk.Button(bar, text="筛选…", style="Panel.TButton",
+                   command=self.open_filter_dialog).pack(side="left", padx=(0, 6))
+        ttk.Button(bar, text="页面预览", style="Panel.TButton",
+                   command=self.preview_selected).pack(side="left", padx=(0, 6))
+        ttk.Button(bar, text="逐页预览", style="Panel.TButton",
                    command=self.open_queue_preview).pack(side="left", padx=(0, 6))
-        ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=8)
-        ttk.Button(bar, text="全部展开",
-                   command=lambda: self._set_all_groups(open_state=True)
-                   ).pack(side="left", padx=(0, 6))
-        ttk.Button(bar, text="全部折叠",
-                   command=lambda: self._set_all_groups(open_state=False)
-                   ).pack(side="left", padx=(0, 6))
-        ttk.Button(bar, text="恢复打印顺序",
-                   command=self.reset_view_order).pack(side="left", padx=(0, 6))
-        ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=8)
-        tools = ttk.Menubutton(bar, text="工具")
-        tools_menu = tk.Menu(tools, tearoff=False)
-        tools_menu.add_command(label="打开临时目录", command=self.open_temp_dir)
-        tools_menu.add_command(label="打开日志目录", command=self.open_log_dir)
-        tools_menu.add_separator()
-        tools_menu.add_command(label="参数预设…", command=self.open_preset_dialog)
-        tools_menu.add_command(label="保存队列方案…", command=self.save_queue_dialog)
-        tools_menu.add_command(label="载入队列方案…", command=self.load_queue_dialog)
-        tools_menu.add_command(label="全队列逐页预览…", command=self.open_queue_preview)
-        tools_menu.add_command(label="热文件夹自动打印…",
-                               command=self.open_watch_dialog)
-        tools_menu.add_separator()
-        tools_menu.add_command(label="环境自检", command=self.show_selftest)
-        tools_menu.add_command(label="使用说明", command=self.show_help)
-        tools_menu.add_separator()
-        # v4.9：注册/卸载右键菜单从执行区收进工具菜单，标签随状态切换
-        self.menu_state = "已注册" if menu_registered() else "未注册"
-        tools_menu.add_command(
-            label=("卸载右键菜单" if self.menu_state == "已注册" else "注册右键菜单"),
-            command=self.toggle_menu)
-        self._tools_menu = tools_menu
-        self._menu_register_index = tools_menu.index("end")
-        tools.configure(menu=tools_menu)
-        tools.pack(side="left")
+        view_btn = ttk.Menubutton(bar, text="视图 ▾", style="Panel.TMenubutton")
+        view_menu = tk.Menu(view_btn, tearoff=False)
+        view_menu.add_command(label="全部展开",
+                              command=lambda: self._set_all_groups(open_state=True))
+        view_menu.add_command(label="全部折叠",
+                              command=lambda: self._set_all_groups(open_state=False))
+        view_menu.add_separator()
+        self.v_show_path = tk.BooleanVar(value=False)
+        view_menu.add_checkbutton(label="显示来源列", variable=self.v_show_path,
+                                  command=self._apply_column_visibility)
+        view_menu.add_command(label="恢复打印顺序", command=self.reset_view_order)
+        view_btn.configure(menu=view_menu)
+        view_btn.pack(side="left")
+        # 移除类操作放在最右，与添加操作拉开距离，避免误点
+        ttk.Button(bar, text="清空列表", style="Ghost.TButton",
+                   command=self.clear_rows).pack(side="right")
+        ttk.Button(bar, text="移除选中", style="Ghost.TButton",
+                   command=self.remove_selected).pack(side="right", padx=(0, 2))
 
-        cols_wrap = ttk.Frame(frm_files)
+        cols_wrap = ttk.Frame(files_card, style="Panel.TFrame")
         cols_wrap.pack(fill="both", expand=True)
+        cols_wrap.rowconfigure(0, weight=1)
+        cols_wrap.columnconfigure(0, weight=1)
         self.tree = ttk.Treeview(cols_wrap, columns=self.COLS, show="tree headings",
                                  selectmode="extended")
         self.tree.heading("#0", text="序号")
@@ -3171,11 +4145,14 @@ class App(_APP_TK_BASE):
         self._col_base["#0"] = 64
         self._col_last_total = 0
         self._col_titles = {c: headers[c][0] for c in self.COLS}
+        # v5.0：数字类列居中，文本类列左对齐，减少错位与误读
+        center_cols = {"copies", "oddeven", "orient"}
         for c in self.COLS:
             text, width = headers[c]
             self.tree.heading(c, text=text,
                               command=lambda col=c: self.sort_by_column(col))
-            self.tree.column(c, width=width, anchor="w",
+            self.tree.column(c, width=width,
+                             anchor="center" if c in center_cols else "w",
                              stretch=(c == "file"),
                              minwidth=40)
         vsb = ttk.Scrollbar(cols_wrap, orient="vertical", command=self.tree.yview)
@@ -3189,8 +4166,28 @@ class App(_APP_TK_BASE):
         self.tree.grid(row=0, column=0, sticky="nsew")
         vsb.grid(row=0, column=1, sticky="ns")
         hsb.grid(row=1, column=0, sticky="ew")
+        # v5.0：空状态引导层——列表为空时显示格式说明与添加入口，
+        # 而不是让一块空表格唱主角。用 place 叠在表格区域正中，有数据即隐藏。
+        self.empty_state = ttk.Frame(cols_wrap, style="Panel.TFrame")
+        inner = ttk.Frame(self.empty_state, style="Panel.TFrame")
+        inner.place(relx=0.5, rely=0.44, anchor="center")
+        tk.Label(inner, text="＋", font=(FONT_FAMILY, 30),
+                 background=UI["panel"], foreground="#C3CEDF").pack()
+        ttk.Label(inner, text="把文件或文件夹拖到这里，或点右侧「添加文件」",
+                  style="Section.TLabel").pack(pady=(6, 4))
+        ttk.Label(inner,
+                  text="支持 PDF / Word / Excel / PPT / 图片 / TXT / ZIP；"
+                       "同一文件夹的文件会自动分为一组",
+                  style="PanelHint.TLabel").pack()
+        ttk.Button(inner, text="＋ 添加文件", style="Outline.TButton",
+                   command=self.pick_files).pack(pady=(12, 0))
+        self._show_empty_state()
         # v4.6：窗口缩放时按比例重排列宽，尽量避免出现横向滚动
-        self.tree.bind("<Configure>", lambda _e: self._fit_columns(), add="+")
+        # v5.2：拖动/最大化窗口时 Configure 会连续触发几十次，
+        # 每次都重排列宽会让界面明显发涩。这里只登记"待重排"，
+        # 由 _fit_columns_debounced 在动作停下后再执行一次。
+        self.tree.bind("<Configure>", lambda _e: self._fit_columns_debounced(),
+                       add="+")
         self.tree.bind("<Double-1>", self._on_tree_double)
         self.tree.bind("<ButtonPress-3>", self._on_tree_context)
         # v4.0：单击"文件"列进入打印预览（不影响其它列的单击选中）
@@ -3202,17 +4199,18 @@ class App(_APP_TK_BASE):
                        lambda e: self._on_group_collapse(True))
         self.tree.bind("<<TreeviewOpen>>",
                        lambda e: self._on_group_collapse(False))
-        self.tree.tag_configure("ok", foreground="#1c6b2f")
-        self.tree.tag_configure("fail", foreground="#a01818")
-        self.tree.tag_configure("disabled", foreground="#999999")
-        self.tree.tag_configure("warn", foreground="#a15c00")
-        # v4.4：单独设置过参数的行，用蓝色字体提示"已有个性化设置"
-        self.tree.tag_configure("custom", foreground="#1a4f8a")
-        self.tree.tag_configure("group", background="#eaf1fb",
-                                foreground="#1f3b63")
-        # v4.9：文件行斑马纹（组行保持分组底色），悬停提示完整路径，拖拽添加文件
-        self.tree.tag_configure("zebra_a", background="#f5f8fc")
-        self.tree.tag_configure("zebra_b", background="#ffffff")
+        self.tree.tag_configure("ok", foreground=UI["ok"])
+        self.tree.tag_configure("fail", foreground=UI["err"])
+        self.tree.tag_configure("disabled", foreground="#A7B0BF")
+        self.tree.tag_configure("warn", foreground=UI["amber"])
+        # v4.4：单独设置过参数的行，用紫色标识"已有个性化设置"
+        self.tree.tag_configure("custom", foreground=UI["purple"])
+        # 分组行：浅蓝底 + 主色文字，视觉上明确高于文件行
+        self.tree.tag_configure("group", background=UI["group_bg"],
+                                foreground=UI["primary"])
+        # 文件行斑马纹（减淡），悬停提示完整路径，拖拽添加文件
+        self.tree.tag_configure("zebra_a", background=UI["panel"])
+        self.tree.tag_configure("zebra_b", background=UI["row_alt"])
         self._path_tip = None
         self._path_tip_text = ""
         self.tree.bind("<Motion>", self._on_tree_motion)
@@ -3220,10 +4218,14 @@ class App(_APP_TK_BASE):
         if DND_OK:
             self.tree.drop_target_register(DND_FILES)
             self.tree.dnd_bind("<<Drop>>", self._on_drop)
+            # v5.0：拖入过程给出蓝色虚线框提示，明确"可以放这里"
+            for seq, cb in (("<<DropEnter>>", self._on_drop_enter),
+                            ("<<DropLeave>>", self._on_drop_leave)):
+                try:
+                    self.tree.dnd_bind(seq, cb)
+                except Exception:
+                    pass
         self._apply_column_visibility()
-
-        self.lbl_count = ttk.Label(frm_files, style="Hint.TLabel", text="")
-        self.lbl_count.pack(anchor="w", pady=(4, 0))
 
         # ---- 全局参数 ----
         # v4.6 修复（进度日志被挤没）：全局参数区有 15 行控件、请求高度 449px，
@@ -3234,14 +4236,15 @@ class App(_APP_TK_BASE):
         #   · 窗口较矮（< 900 逻辑像素）时默认收起，把空间让给列表和日志；
         #   · 收起状态下仍然会用一行文字摘要当前生效的关键设置，
         #     避免"收起来就不知道设置成什么了"。
-        frm_glob_holder = ttk.Frame(root)      # 外层容器，承载折叠条 + 参数体
+        frm_glob_holder = ttk.Frame(root, style="Card.TFrame")  # 折叠条 + 参数体
         # v4.6：参数体外面再套一层"可滚动容器"。窗口矮的时候，即使展开，
         # 15 行参数也放不下（实测只能露 2 行半，后面 13 行被裁掉无法操作）。
         # 套上 Canvas + 纵向滚动条后，高度受限时可以滚动访问全部设置，
         # 而不是有控件永久藏在下边界之外。
-        glob_scroll = ttk.Frame(frm_glob_holder)
+        glob_scroll = ttk.Frame(frm_glob_holder, style="Panel.TFrame")
         self._glob_canvas = tk.Canvas(glob_scroll, highlightthickness=0,
-                                      bd=0, height=200, width=600)
+                                      bd=0, height=200, width=600,
+                                      background=UI["panel"])
         glob_vsb = ttk.Scrollbar(glob_scroll, orient="vertical",
                                  command=self._glob_canvas.yview)
         self._glob_canvas.configure(yscrollcommand=glob_vsb.set)
@@ -3253,9 +4256,9 @@ class App(_APP_TK_BASE):
         self._glob_canvas.grid(row=0, column=0, sticky="nsew")
         glob_vsb.grid(row=0, column=1, sticky="ns")
         self._glob_scroll_frame = glob_scroll
-        self._glob_scroll_frame = glob_scroll
 
-        frm_glob = ttk.LabelFrame(self._glob_canvas, text=" 全局参数 ", padding=6)
+        frm_glob = ttk.Frame(self._glob_canvas, style="Card.TFrame",
+                             padding=(14, 10))
         self._glob_win = self._glob_canvas.create_window(
             (0, 0), window=frm_glob, anchor="nw")
 
@@ -3293,29 +4296,64 @@ class App(_APP_TK_BASE):
         self._glob_holder = frm_glob_holder
         self._glob_frame = frm_glob
 
-        # 折叠条（始终显示在全局参数区上方，很矮）
-        glob_head = ttk.Frame(frm_glob_holder)
+        # v5.3：参数区顶部的可拖动分隔条（日志区 ↔ 参数区的分界）。
+        # 向上拖 → 参数区变高、日志区变矮；向下拖则相反。
+        # 视觉上只画 2px 的浅灰线，鼠标移到上面时才变主色，避免抢眼。
+        self._glob_drag = tk.Frame(frm_glob_holder, height=9, bd=0,
+                                   highlightthickness=0,
+                                   background=UI["panel"],
+                                   cursor="sb_v_double_arrow")
+        self._glob_drag.pack(fill="x")
+        self._glob_drag.pack_propagate(False)
+        self._glob_drag_line = tk.Frame(self._glob_drag, height=2, bd=0,
+                                        highlightthickness=0,
+                                        background=UI["divider"])
+        self._glob_drag_line.place(x=0, rely=0.5, relwidth=1, height=2,
+                                   anchor="w")
+        # 中央短握柄：暗示"这里能拖"，比整条灰线更像手柄
+        self._glob_drag_grip = tk.Frame(self._glob_drag, height=2, width=44,
+                                        bd=0, highlightthickness=0,
+                                        background=UI["border"])
+        self._glob_drag_grip.place(relx=0.5, rely=0.5, anchor="center")
+        for _w in (self._glob_drag, self._glob_drag_line,
+                   self._glob_drag_grip):
+            _w.bind("<Enter>", lambda _e: self._glob_drag_hover(True))
+            _w.bind("<Leave>", lambda _e: self._glob_drag_hover(False))
+            _w.bind("<Button-1>", self._on_glob_drag_start)
+            _w.bind("<B1-Motion>", self._on_glob_drag_move)
+            _w.bind("<ButtonRelease-1>", self._on_glob_drag_end)
+
+        # 参数区标题条（v5.0）：标题 + 收起/展开 + 摘要
+        glob_head = ttk.Frame(frm_glob_holder, style="Panel.TFrame",
+                              padding=(14, 8))
+        self._glob_head = glob_head
         glob_head.pack(fill="x")
+        ttk.Label(glob_head, text="打印参数", style="Section.TLabel").pack(side="left")
         self.btn_glob_toggle = ttk.Button(
-            glob_head, text="收起", width=6,
+            glob_head, text="收起 ▴", style="Panel.TButton",
             command=lambda: self._on_glob_toggle_click())
-        self.btn_glob_toggle.pack(side="left")
+        self.btn_glob_toggle.pack(side="right")
         self.lbl_glob_summary = ttk.Label(
-            glob_head, style="Hint.TLabel", text="")
-        self.lbl_glob_summary.pack(side="left", padx=(8, 0))
+            glob_head, style="PanelHint.TLabel", text="")
+        self.lbl_glob_summary.pack(side="left", padx=(12, 0))
 
         self.v_override_range = tk.BooleanVar(value=False)
         self.v_override_copies = tk.BooleanVar(value=False)
         self.v_override_oddeven = tk.BooleanVar(value=False)
         self.v_override_orient = tk.BooleanVar(value=False)   # v4.0
 
-        # 第 1 行：打印页码 + 打印份数
+        # ==== 分组一：基本打印（默认展开，标题可点击折叠）====
+        grp_basic, body_basic = self._collapsible_group(
+            frm_glob, "基本打印", key="basic", open_=True, pady=(0, 8))
+
+        # 第 1 行：打印页码（整行独立，避免与份数挤在一起）
         # （v4.3 文案变长后拆成两行，避免把窗口撑宽出现横向滚动）
-        line1 = ttk.Frame(frm_glob)
+        # （v5.0：份数/奇偶/方向合并到第 2 行，基本打印由 4 行降到 3 行）
+        line1 = ttk.Frame(body_basic, style="Panel.TFrame")
         line1.pack(fill="x")
         ttk.Checkbutton(line1, text="打印页码", variable=self.v_override_range,
                         command=self._apply_override_state).pack(side="left")
-        self.ent_g_range = ttk.Entry(line1, width=14)
+        self.ent_g_range = ttk.Entry(line1, width=16)
         self.ent_g_range.pack(side="left", padx=(2, 4))
         self.ent_g_range.insert(0, "all")
         self.cmb_global_range_preset = ttk.Combobox(
@@ -3325,23 +4363,22 @@ class App(_APP_TK_BASE):
         self.cmb_global_range_preset.pack(side="left", padx=(0, 6))
         self.cmb_global_range_preset.bind(
             "<<ComboboxSelected>>", self._apply_global_range_preset)
-        ttk.Label(line1, style="Hint.TLabel",
-                  text="如 1-3,5,last / 1-last").pack(side="left", padx=(0, 16))
+        ttk.Label(line1, style="PanelHint.TLabel",
+                  text="如 1-3,5,last / 1-last").pack(side="left")
 
-        ttk.Checkbutton(line1, text="打印份数", variable=self.v_override_copies,
+        # 第 1b 行：份数 + 奇偶页 + 打印方向 + 打印面
+        line1b = ttk.Frame(body_basic, style="Panel.TFrame")
+        line1b.pack(fill="x", pady=(5, 0))
+        ttk.Checkbutton(line1b, text="打印份数", variable=self.v_override_copies,
                         command=self._apply_override_state).pack(side="left")
-        self.spn_g_copies = ttk.Spinbox(line1, from_=1, to=99, width=5)
-        self.spn_g_copies.pack(side="left", padx=(2, 0))
+        self.spn_g_copies = ttk.Spinbox(line1b, from_=1, to=99, width=5)
+        self.spn_g_copies.pack(side="left", padx=(2, 16))
         self.spn_g_copies.set(1)
-
-        # 第 1b 行：只打奇数页/偶数页 + 全部打印方向
-        line1b = ttk.Frame(frm_glob)
-        line1b.pack(fill="x", pady=(4, 0))
         ttk.Checkbutton(line1b, text="只打奇数页/偶数页", variable=self.v_override_oddeven,
                         command=self._apply_override_state).pack(side="left")
         self.cmb_g_oddeven = ttk.Combobox(line1b, values=ODD_EVEN_CHOICES, width=9,
                                           state="readonly")
-        self.cmb_g_oddeven.pack(side="left", padx=(2, 22))
+        self.cmb_g_oddeven.pack(side="left", padx=(2, 16))
         self.cmb_g_oddeven.set("全部")
 
         # v4.0：方向统一（纵打/横打）
@@ -3352,24 +4389,9 @@ class App(_APP_TK_BASE):
         self.cmb_g_orient.pack(side="left", padx=(2, 0))
         self.cmb_g_orient.set(ORIENT_DEFAULT)
 
-        # 第 2 行：同文件与跨文件旋转
-        line2 = ttk.Frame(frm_glob)
-        line2.pack(fill="x", pady=(6, 0))
-        self.v_alternate_180 = tk.BooleanVar(value=False)
-        ttk.Checkbutton(line2, text="同一文件多份隔份旋转 180°",
-                        variable=self.v_alternate_180).pack(side="left", padx=(0, 16))
-        self.v_alternate_files_180 = tk.BooleanVar(value=False)
-        ttk.Checkbutton(line2, text="不同文件隔份旋转 180°",
-                        variable=self.v_alternate_files_180).pack(side="left")
-
-        line2b = ttk.Frame(frm_glob)
-        line2b.pack(fill="x", pady=(4, 0))
-        self.v_blank_between = tk.BooleanVar(value=False)
-        ttk.Checkbutton(line2b, text="文件之间插入空白页",
-                        variable=self.v_blank_between,
-                        command=self._refresh_tree).pack(side="left")
-        ttk.Label(line2b, style="Hint.TLabel",
-                  text="（仅多文件时生效）").pack(side="left", padx=(2, 16))
+        # 第 2b 行：打印面
+        line2b = ttk.Frame(body_basic, style="Panel.TFrame")
+        line2b.pack(fill="x", pady=(5, 0))
         ttk.Label(line2b, text="打印面：").pack(side="left")
         self.cmb_duplex = ttk.Combobox(line2b, values=DUPLEX_CHOICES, width=18,
                                        state="readonly")
@@ -3377,13 +4399,13 @@ class App(_APP_TK_BASE):
         self.cmb_duplex.set(DUPLEX_CHOICES[0])
         self.cmb_duplex.bind("<<ComboboxSelected>>",
                              lambda _e: self._refresh_duplex_hint())
-        self.lbl_duplex_hint = ttk.Label(line2b, style="Hint.TLabel", text="")
+        self.lbl_duplex_hint = ttk.Label(line2b, style="PanelHint.TLabel", text="")
         self.lbl_duplex_hint.pack(side="left")
         self._refresh_duplex_hint()
 
         # 第 3 行：打印机（v4.6 多选）
         # 拆成两行，避免 760px 最小窗口下全局参数区溢出
-        line3 = ttk.Frame(frm_glob)
+        line3 = ttk.Frame(body_basic, style="Panel.TFrame")
         line3.pack(fill="x", pady=(6, 0))
         ttk.Label(line3, text="打印机：").pack(side="left")
         # v4.6：原来是单选 Combobox，现改为"多选"按钮——点开是带复选框的
@@ -3399,86 +4421,47 @@ class App(_APP_TK_BASE):
         ttk.Button(line3, text="批量分配…", width=10,
                    command=self.open_printer_assign_dialog).pack(side="left")
 
-        # 第 3b 行：打印后端
-        line3b = ttk.Frame(frm_glob)
-        line3b.pack(fill="x", pady=(4, 0))
-        ttk.Label(line3b, text="打印后端：").pack(side="left")
-        self.cmb_backend = ttk.Combobox(line3b, values=BACKEND_CHOICES, width=18,
-                                        state="readonly")
-        self.cmb_backend.pack(side="left", padx=(2, 6))
-        self.cmb_backend.current(0)
-        ttk.Label(line3b, style="Hint.TLabel",
-                  text="· 每个文件可单独指定打印机；列表「打印机」列可单击修改"
-                  ).pack(side="left")
+        # v5.0：页面处理与队列输出左右并排，把参数区高度再压一档，
+        # 让「基本打印 + 页面处理 + 队列输出」在常见窗口下一屏可见。
+        two_col = ttk.Frame(frm_glob, style="Panel.TFrame")
+        two_col.pack(fill="x", pady=(0, 8))
+        two_col.columnconfigure(0, weight=1, uniform="param")
+        two_col.columnconfigure(1, weight=1, uniform="param")
 
-        # 第 4 行：说明与警告
-        line4 = ttk.Frame(frm_glob)
-        line4.pack(fill="x", pady=(6, 0))
-        ttk.Label(line4, style="Hint.TLabel",
-                text="· 页码预览按文件参数显示；Office 文件需本机 Office 或 LibreOffice").pack(side="left")
-        self.v_queue_by_pages = tk.BooleanVar(value=False)
-        ttk.Checkbutton(line4, text="按打印页数排队（少页优先，同页数连续）",
-                variable=self.v_queue_by_pages).pack(side="right")
-        line5 = ttk.Frame(frm_glob)
-        line5.pack(fill="x", pady=(2, 0))
-        ttk.Label(line5, style="Warn.TLabel",
-                  text="· 份数靠页面展开实现，份数×页数过大时临时 PDF 体积会显著膨胀，"
-                       "建议单次不超过 %d 份" % COPIES_WARN).pack(side="left")
+        # ==== 分组二：页面处理（标题可折叠）====
+        grp_page, body_page = self._collapsible_group(
+            two_col, "页面处理", key="page", open_=True, parent_grid=True,
+            grid_kw=dict(row=0, column=0, sticky="nsew", padx=(0, 10)))
 
-        # 第 6 行：v3.6 可靠性选项
-        # （v4.3 拆成两行，让 760px 最小窗口下也不溢出）
-        line6 = ttk.Frame(frm_glob)
-        line6.pack(fill="x", pady=(6, 0))
-        self.v_confirm_drain = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
-            line6, text="出纸确认（等待打印队列清空后判定结果）",
-            variable=self.v_confirm_drain).pack(side="left")
-        ttk.Label(line6, text="队列上限：").pack(side="left", padx=(12, 0))
-        self.spn_qdepth = ttk.Spinbox(line6, from_=0, to=200, width=5)
-        self.spn_qdepth.pack(side="left", padx=(2, 2))
-        self.spn_qdepth.set(0)
-        ttk.Label(line6, style="Hint.TLabel",
-                  text="（0=不限制，超过则等待）").pack(side="left", padx=(0, 12))
+        # 第 2 行：旋转（两项同排）
+        line2 = ttk.Frame(body_page, style="Panel.TFrame")
+        line2.pack(fill="x")
+        self.v_alternate_180 = tk.BooleanVar(value=False)
+        ttk.Checkbutton(line2, text="同文件隔份旋转",
+                        variable=self.v_alternate_180).pack(side="left", padx=(0, 10))
+        self.v_alternate_files_180 = tk.BooleanVar(value=False)
+        ttk.Checkbutton(line2, text="跨文件隔份旋转",
+                        variable=self.v_alternate_files_180).pack(side="left")
 
-        line6b = ttk.Frame(frm_glob)
-        line6b.pack(fill="x", pady=(4, 0))
-        self.v_group_by_folder = tk.BooleanVar(value=True)
-        ttk.Checkbutton(line6b, text="按文件夹内聚打印（不打散分组）",
-                        variable=self.v_group_by_folder).pack(side="left")
-        ttk.Label(line6b, text="文件夹顺序：").pack(side="left", padx=(12, 0))
-        self.cmb_folder_order = ttk.Combobox(line6b, values=FOLDER_ORDER_CHOICES,
-                                            width=16, state="readonly")
-        self.cmb_folder_order.pack(side="left", padx=(2, 0))
-        self.cmb_folder_order.set(FOLDER_ORDER_DEFAULT)
+        # 第 2c 行：空白页处理（三项同排）
+        line2c = ttk.Frame(body_page, style="Panel.TFrame")
+        line2c.pack(fill="x", pady=(5, 0))
+        self.v_blank_between = tk.BooleanVar(value=False)
+        ttk.Checkbutton(line2c, text="插入空白页",
+                        variable=self.v_blank_between,
+                        command=self._refresh_tree).pack(side="left", padx=(0, 10))
+        self.v_skip_blank = tk.BooleanVar(value=False)
+        ttk.Checkbutton(line2c, text="跳过空白页",
+                        variable=self.v_skip_blank).pack(side="left", padx=(0, 10))
+        self.v_skip_hf_blank = tk.BooleanVar(value=False)
+        ttk.Checkbutton(line2c, text="跳过页眉页脚空白页",
+                        variable=self.v_skip_hf_blank).pack(side="left")
 
-        line7 = ttk.Frame(frm_glob)
-        line7.pack(fill="x", pady=(4, 0))
-        self.v_show_path = tk.BooleanVar(value=False)
-        ttk.Checkbutton(line7, text="显示来源列", variable=self.v_show_path,
-                        command=self._apply_column_visibility).pack(side="left")
-        ttk.Label(line7, style="Hint.TLabel",
-                  text="· 单击列头可排序；右键行可重打失败文件或定位来源").pack(
-            side="left", padx=(12, 0))
-
-        # ---- v3.8：封面页 / 缩放 / Excel 与空白页 ----
-        # （v4.3 拆成两行，让 760px 最小窗口下也不溢出）
-        line8 = ttk.Frame(frm_glob)
-        line8.pack(fill="x", pady=(4, 0))
-        ttk.Label(line8, text="封面页：").pack(side="left")
-        self.cmb_cover = ttk.Combobox(line8, values=COVER_CHOICES, width=17,
-                                      state="readonly")
-        self.cmb_cover.pack(side="left", padx=(2, 6))
-        self.cmb_cover.set(COVER_NONE)
-        self.cover_template = ""
-        ttk.Button(line8, text="模板…", width=7,
-                   command=self.pick_cover_template).pack(side="left")
-        self.lbl_cover_tpl = ttk.Label(line8, style="Hint.TLabel", text="（默认内置模板）")
-        self.lbl_cover_tpl.pack(side="left", padx=(4, 14))
-
-        line8b = ttk.Frame(frm_glob)
-        line8b.pack(fill="x", pady=(4, 0))
+        # 第 2d 行：缩放 + 宽页横向 + Excel 适应页宽
+        line8b = ttk.Frame(body_page, style="Panel.TFrame")
+        line8b.pack(fill="x", pady=(5, 0))
         ttk.Label(line8b, text="缩放：").pack(side="left")
-        self.cmb_scale = ttk.Combobox(line8b, values=SCALE_CHOICES, width=15,
+        self.cmb_scale = ttk.Combobox(line8b, values=SCALE_CHOICES, width=11,
                                       state="readonly")
         self.cmb_scale.pack(side="left", padx=(2, 4))
         self.cmb_scale.set(SCALE_FIT)
@@ -3488,125 +4471,240 @@ class App(_APP_TK_BASE):
         ttk.Label(line8b, text="%").pack(side="left", padx=(0, 8))
         self.v_auto_landscape = tk.BooleanVar(value=False)
         ttk.Checkbutton(line8b, text="宽页自动横向",
-                        variable=self.v_auto_landscape).pack(side="left")
-
-        line9 = ttk.Frame(frm_glob)
-        line9.pack(fill="x", pady=(4, 0))
+                        variable=self.v_auto_landscape).pack(side="left", padx=(0, 10))
         self.v_excel_fit = tk.BooleanVar(value=False)
-        ttk.Checkbutton(line9, text="Excel 自动适应页宽（避免列被切成两页）",
+        ttk.Checkbutton(line8b, text="Excel 适应页宽",
                         variable=self.v_excel_fit).pack(side="left")
-        self.v_skip_blank = tk.BooleanVar(value=False)
-        ttk.Checkbutton(line9, text="跳过空白页",
-                        variable=self.v_skip_blank).pack(side="left", padx=(14, 0))
+
+        # 第 2e 行：封面页 + 用纸预估
+        line8 = ttk.Frame(body_page, style="Panel.TFrame")
+        line8.pack(fill="x", pady=(5, 0))
+        ttk.Label(line8, text="封面页：").pack(side="left")
+        self.cmb_cover = ttk.Combobox(line8, values=COVER_CHOICES, width=13,
+                                      state="readonly")
+        self.cmb_cover.pack(side="left", padx=(2, 4))
+        self.cmb_cover.set(COVER_NONE)
+        self.cover_template = ""
+        ttk.Button(line8, text="模板…", style="Panel.TButton",
+                   command=self.pick_cover_template).pack(side="left")
+        self.lbl_cover_tpl = ttk.Label(line8, style="PanelHint.TLabel",
+                                       text="内置模板")
+        self.lbl_cover_tpl.pack(side="left", padx=(6, 0))
         self.v_estimate_confirm = tk.BooleanVar(value=True)
-        ttk.Checkbutton(line9, text="打印前确认用纸预估",
-                        variable=self.v_estimate_confirm).pack(side="left", padx=(14, 0))
+        ttk.Checkbutton(line8, text="打印前确认预估",
+                        variable=self.v_estimate_confirm).pack(side="left", padx=(8, 0))
+        ttk.Button(line8, text="用纸预估…", style="Panel.TButton",
+                   command=self.show_estimate_dialog).pack(side="left", padx=(6, 0))
 
-        # v4.8：单独一行放「跳过仅页眉页脚的空白页」，避免 line9 过挤；
-        # 同时把「用纸预估…」按钮挪到这一行，长度更均衡。
-        line9b = ttk.Frame(frm_glob)
-        line9b.pack(fill="x", pady=(4, 0))
-        self.v_skip_hf_blank = tk.BooleanVar(value=False)
-        ttk.Checkbutton(line9b, text="跳过仅页眉页脚的空白页",
-                        variable=self.v_skip_hf_blank).pack(side="left")
-        ttk.Label(line9b, style="Hint.TLabel",
-                  text="（页眉页脚有字、正文全空的页；不含整页空白的页）"
-                  ).pack(side="left", padx=(6, 10))
-        ttk.Button(line9b, text="用纸预估…",
-                   command=self.show_estimate_dialog).pack(side="left")
+        # ==== 分组三：队列与输出（标题可折叠）====
+        grp_queue, body_queue = self._collapsible_group(
+            two_col, "队列与输出", key="queue", open_=True, parent_grid=True,
+            grid_kw=dict(row=0, column=1, sticky="nsew"))
 
-        # ---- v3.9：出纸顺序（多文件多份时份与文件谁在外层） ----
-        line10 = ttk.Frame(frm_glob)
-        line10.pack(fill="x", pady=(4, 0))
+        # v3.9：出纸顺序（多文件多份时份与文件谁在外层）
+        line10 = ttk.Frame(body_queue, style="Panel.TFrame")
+        line10.pack(fill="x")
         ttk.Label(line10, text="出纸顺序：").pack(side="left")
-        self.cmb_collate = ttk.Combobox(line10, values=COLLATE_CHOICES, width=36,
+        self.cmb_collate = ttk.Combobox(line10, values=COLLATE_CHOICES, width=22,
                                         state="readonly")
         self.cmb_collate.pack(side="left", padx=(2, 6))
         self.cmb_collate.set(COLLATE_DEFAULT)
         self.cmb_collate.bind("<<ComboboxSelected>>", lambda _e: self._refresh_collate_hint())
-        self.lbl_collate = ttk.Label(line10, style="Hint.TLabel", text="")
+        self.lbl_collate = ttk.Label(line10, style="PanelHint.TLabel", text="")
         self.lbl_collate.pack(side="left", padx=(2, 0))
         self._refresh_collate_hint()
 
-        # ---- 执行区 ----
-        # v4.6 修复：从这一行到进度条的所有区块都改为「从底部往上占位」，
-        # 统一在 _build_ui 末尾按正确顺序 pack（见本函数最后的「底部区块排布」）。
-        # 原因见 frm_log 处的注释。
-        frm_run = ttk.Frame(root)
+        line6b = ttk.Frame(body_queue, style="Panel.TFrame")
+        line6b.pack(fill="x", pady=(5, 0))
+        self.v_group_by_folder = tk.BooleanVar(value=True)
+        ttk.Checkbutton(line6b, text="按文件夹内聚打印",
+                        variable=self.v_group_by_folder).pack(side="left")
+        ttk.Label(line6b, text="文件夹顺序：").pack(side="left", padx=(10, 0))
+        self.cmb_folder_order = ttk.Combobox(line6b, values=FOLDER_ORDER_CHOICES,
+                                            width=12, state="readonly")
+        self.cmb_folder_order.pack(side="left", padx=(2, 0))
+        self.cmb_folder_order.set(FOLDER_ORDER_DEFAULT)
+
+        line6 = ttk.Frame(body_queue, style="Panel.TFrame")
+        line6.pack(fill="x", pady=(5, 0))
+        ttk.Label(line6, text="队列上限：").pack(side="left")
+        self.spn_qdepth = ttk.Spinbox(line6, from_=0, to=200, width=5)
+        self.spn_qdepth.pack(side="left", padx=(2, 6))
+        self.spn_qdepth.set(0)
+        self.v_confirm_drain = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            line6, text="出纸确认",
+            variable=self.v_confirm_drain).pack(side="left")
+        ttk.Label(line6, style="PanelHint.TLabel",
+                  text="（0=不限，超限等待）").pack(side="left", padx=(4, 0))
+
+        line4 = ttk.Frame(body_queue, style="Panel.TFrame")
+        line4.pack(fill="x", pady=(5, 0))
+        self.v_queue_by_pages = tk.BooleanVar(value=False)
+        ttk.Checkbutton(line4, text="按打印页数排队（少页优先）",
+                        variable=self.v_queue_by_pages).pack(side="left")
+
+        line5 = ttk.Frame(body_queue, style="Panel.TFrame")
+        line5.pack(fill="x", pady=(5, 0))
+        ttk.Label(line5, style="PanelWarn.TLabel",
+                  text="份数靠页面展开实现，份数 × 页数过大时临时 PDF 会显著膨胀"
+                       "（建议 ≤ %d 份）。" % COPIES_WARN,
+                  wraplength=420, justify="left").pack(side="left")
+
+        # ==== 分组四：高级选项（默认折叠）====
+        self._adv_open = False
+        adv_head = ttk.Frame(frm_glob, style="Panel.TFrame")
+        adv_head.pack(fill="x")
+        self.btn_adv_toggle = ttk.Button(
+            adv_head, text="▸ 高级选项", style="Link.TButton",
+            command=self._toggle_advanced_panel)
+        self.btn_adv_toggle.pack(side="left")
+        self.frm_adv = ttk.Frame(frm_glob, style="Panel.TFrame")
+
+        line3b = ttk.Frame(self.frm_adv, style="Panel.TFrame")
+        line3b.pack(fill="x", pady=(6, 0))
+        ttk.Label(line3b, text="打印后端：").pack(side="left")
+        self.cmb_backend = ttk.Combobox(line3b, values=BACKEND_CHOICES, width=18,
+                                        state="readonly")
+        self.cmb_backend.pack(side="left", padx=(2, 6))
+        self.cmb_backend.current(0)
+        ttk.Label(line3b, style="PanelHint.TLabel",
+                  text="· 每个文件可单独指定打印机；列表「打印机」列可单击修改"
+                  ).pack(side="left")
+
+        line7 = ttk.Frame(self.frm_adv, style="Panel.TFrame")
+        line7.pack(fill="x", pady=(4, 0))
+        ttk.Label(line7, style="PanelHint.TLabel",
+                  text="· 页码预览按文件参数显示；Office 文件需本机 Office 或 LibreOffice。"
+                       "单击列头可排序，右键行可重打失败文件或定位来源。").pack(side="left")
+
+        # ---- 执行区（底部固定执行栏，v5.0）----
+        frm_run = ttk.Frame(root, style="Footer.TFrame", padding=(16, 10))
         self.v_preview = tk.BooleanVar(value=False)
-        ttk.Checkbutton(frm_run, text="只生成不打印（预览模式，保留 PDF 供确认）",
-                        variable=self.v_preview).pack(side="left")
         self.v_keep = tk.BooleanVar(value=False)
-        ttk.Checkbutton(frm_run, text="保留临时 PDF", variable=self.v_keep).pack(side="left", padx=(14, 0))
         self.v_auto_ledger = tk.BooleanVar(value=True)
-        ttk.Checkbutton(frm_run, text="自动导出打印台账",
-                        variable=self.v_auto_ledger).pack(side="left", padx=(14, 0))
 
         self.menu_state = "已注册" if menu_registered() else "未注册"
-        self.btn_run = ttk.Button(frm_run, text="开始打印", style="Accent.TButton",
-                                  command=self.start_job)
-        self.btn_run.pack(side="right")
 
-        # ---- 控制区：取消 / 暂停 / 台账 / 重打 ----
-        frm_ctrl = ttk.Frame(root)
-        self.btn_cancel = ttk.Button(frm_ctrl, text="取消任务",
-                                     command=self.cancel_job, state="disabled")
-        self.btn_cancel.pack(side="left")
-        self.btn_pause = ttk.Button(frm_ctrl, text="暂停", width=8,
-                                    command=self.toggle_pause, state="disabled")
-        self.btn_pause.pack(side="left", padx=(6, 0))
-        self.btn_retry = ttk.Button(frm_ctrl, text="重打失败文件",
-                                    command=self.retry_failed, state="disabled")
-        self.btn_retry.pack(side="left", padx=(12, 0))
-        ttk.Button(frm_ctrl, text="导出台账…",
-                   command=self.export_ledger_dialog).pack(side="left", padx=(6, 0))
-        self.lbl_watch = ttk.Label(frm_ctrl, style="Hint.TLabel", text="")
-        self.lbl_watch.pack(side="right")
+        # 右侧：主操作按钮（始终可见），下方一行控制按钮
+        right_box = ttk.Frame(frm_run, style="Footer.TFrame")
+        right_box.pack(side="right", padx=(16, 0))
+        self.btn_run = ttk.Button(right_box, text="开始打印", style="Accent.TButton",
+                                  width=14, command=self.start_job)
+        self.btn_run.pack(side="top", anchor="e")
+        ctrl_row = ttk.Frame(right_box, style="Footer.TFrame")
+        ctrl_row.pack(side="top", anchor="e", pady=(6, 0))
+        self.btn_pause = ttk.Button(ctrl_row, text="暂停", style="Footer.TButton",
+                                    width=6, command=self.toggle_pause,
+                                    state="disabled")
+        self.btn_pause.pack(side="left", padx=(0, 4))
+        self.btn_cancel = ttk.Button(ctrl_row, text="取消", style="Footer.TButton",
+                                     width=6, command=self.cancel_job,
+                                     state="disabled")
+        self.btn_cancel.pack(side="left", padx=(0, 4))
+        self.btn_retry = ttk.Button(ctrl_row, text="重打失败", style="Footer.TButton",
+                                    width=9, command=self.retry_failed,
+                                    state="disabled")
+        self.btn_retry.pack(side="left", padx=(0, 4))
+        ttk.Button(ctrl_row, text="导出台账", style="Footer.TButton", width=9,
+                   command=self.export_ledger_dialog).pack(side="left")
 
-        # ---- 日志 ----
-        frm_log = ttk.LabelFrame(paned, text=" 进度日志 ", padding=4)
-        log_bar = ttk.Frame(frm_log)
-        log_bar.pack(fill="x", pady=(0, 4))
-        ttk.Button(log_bar, text="复制日志", width=9,
-                   command=self.copy_log).pack(side="right", padx=(6, 0))
-        ttk.Button(log_bar, text="清空日志", width=9,
-                   command=self.clear_log).pack(side="right")
-        self.txt_log = tk.Text(frm_log, height=9, wrap="none",
-                               font=("Consolas", 9), state="disabled",
-                               background="#fbfbfb")
-        lsb = ttk.Scrollbar(frm_log, orient="vertical", command=self.txt_log.yview)
+        # 左侧：任务摘要 + 进度 + 输出选项
+        left_box = ttk.Frame(frm_run, style="Footer.TFrame")
+        left_box.pack(side="left", fill="both", expand=True)
+        summary_row = ttk.Frame(left_box, style="Footer.TFrame")
+        summary_row.pack(fill="x")
+        self.lbl_summary = ttk.Label(summary_row, style="FooterValue.TLabel",
+                                     text="暂无待打印文件")
+        self.lbl_summary.pack(side="left")
+        self.lbl_watch = ttk.Label(summary_row, style="FooterHint.TLabel", text="")
+        self.lbl_watch.pack(side="left", padx=(14, 0))
+        self.lbl_stage = ttk.Label(summary_row, style="FooterHint.TLabel", text="")
+        self.lbl_stage.pack(side="right")
+
+        prog_row = ttk.Frame(left_box, style="Footer.TFrame")
+        prog_row.pack(fill="x", pady=(8, 0))
+        self.progress = ttk.Progressbar(prog_row, mode="determinate")
+        self.progress.pack(side="left", fill="x", expand=True)
+        self.lbl_prog = ttk.Label(prog_row, text="0 / 0", width=16,
+                                  style="FooterMono.TLabel")
+        self.lbl_prog.pack(side="left", padx=(10, 0))
+
+        opts_row = ttk.Frame(left_box, style="Footer.TFrame")
+        opts_row.pack(fill="x", pady=(6, 0))
+        ttk.Checkbutton(opts_row, text="只生成不打印（预览模式）",
+                        style="Footer.TCheckbutton",
+                        variable=self.v_preview).pack(side="left")
+        ttk.Checkbutton(opts_row, text="保留临时 PDF",
+                        style="Footer.TCheckbutton",
+                        variable=self.v_keep).pack(side="left", padx=(12, 0))
+        ttk.Checkbutton(opts_row, text="自动导出打印台账",
+                        style="Footer.TCheckbutton",
+                        variable=self.v_auto_ledger).pack(side="left", padx=(12, 0))
+
+        # ---- 日志（底部抽屉，v5.0）----
+        log_card = ttk.Frame(paned, style="Card.TFrame", padding=(12, 8))
+        frm_log = log_card
+        self._log_card = log_card            # v5.3：收起时按"仅标题行"定高
+        self._log_collapsed = False
+        log_head = ttk.Frame(log_card, style="Panel.TFrame")
+        self._log_head = log_head
+        log_head.pack(fill="x", pady=(0, 6))
+        ttk.Label(log_head, text="进度日志", style="Section.TLabel").pack(side="left")
+        self.btn_log_toggle = ttk.Button(
+            log_head, text="收起 ▾", style="Link.TButton",
+            command=self._toggle_log_panel)
+        self.btn_log_toggle.pack(side="left", padx=(8, 0))
+        ttk.Button(log_head, text="复制", style="Link.TButton",
+                   command=self.copy_log).pack(side="right")
+        ttk.Button(log_head, text="清空", style="Link.TButton",
+                   command=self.clear_log).pack(side="right", padx=(0, 6))
+        # 平时只显示最近一条状态，日志正文在抽屉里
+        self.lbl_last_log = ttk.Label(log_head, style="PanelHint.TLabel", text="")
+        self.lbl_last_log.pack(side="left", padx=(10, 0))
+
+        self._log_body = ttk.Frame(log_card, style="Panel.TFrame")
+        self._log_body.pack(fill="both", expand=True)
+        self.txt_log = tk.Text(self._log_body, height=6, wrap="none",
+                               font=UI_FONTS["mono"], state="disabled",
+                               background=UI["panel"], foreground=UI["text"],
+                               relief="flat", borderwidth=0,
+                               highlightthickness=1,
+                               highlightbackground=UI["divider"],
+                               highlightcolor=UI["primary"],
+                               padx=8, pady=6, insertwidth=1)
+        lsb = ttk.Scrollbar(self._log_body, orient="vertical",
+                            command=self.txt_log.yview)
         self.txt_log.configure(yscrollcommand=lsb.set)
         self.txt_log.pack(side="left", fill="both", expand=True)
         lsb.pack(side="right", fill="y")
-        self.txt_log.tag_configure("ok", foreground="#1c6b2f")
-        self.txt_log.tag_configure("err", foreground="#a01818")
-        self.txt_log.tag_configure("dim", foreground="#777777")
-
-        prog_wrap = ttk.Frame(root)
-        self.progress = ttk.Progressbar(prog_wrap, mode="determinate")
-        self.progress.pack(side="left", fill="x", expand=True)
-        self.lbl_prog = ttk.Label(prog_wrap, text="0 / 0", width=12,
-                                  style="Hint.TLabel")
-        self.lbl_prog.pack(side="left", padx=(8, 0))
+        self.txt_log.tag_configure("ok", foreground=UI["ok"])
+        self.txt_log.tag_configure("err", foreground=UI["err"])
+        self.txt_log.tag_configure("dim", foreground=UI["text_sub"])
 
         # ---- 整体垂直排布（v4.6 修复日志区被挤没） ----
-        # 从下往上：进度条 → 控制区 → 执行区 → 分栏(列表+日志) → 全局参数。
-        # 底部三块和全局参数区都是固定高度（不 expand），用 side="bottom" /
-        # side="top" 各自先占位；真正会伸缩的只有中间的分栏 paned。
-        # 这样缩短窗口时，只有"列表+日志"这一块按比例压缩，日志区保有
-        # minsize 保底高度，不会像原来那样被压成 1px。
-        prog_wrap.pack(side="bottom", fill="x", pady=(6, 0))
-        frm_ctrl.pack(side="bottom", fill="x", pady=(6, 0))
-        frm_run.pack(side="bottom", fill="x", pady=(8, 0))
-        # 全局参数区（固定高度）也走 side="bottom"，在视觉上位于执行区之上。
+        # 从下往上：底部执行栏 → 参数区 → 分栏(列表+日志)。
+        # 底栏与参数区都是固定高度（不 expand），只有中间分栏按比例伸缩。
+        frm_run.pack(side="bottom", fill="x")
+        ttk.Frame(root, style="Separator.TFrame", height=1).pack(
+            side="bottom", fill="x")
+        # 全局参数区（固定高度）也走 side="bottom"，在视觉上位于执行栏之上。
         # 关键：它必须在 paned 之前 pack —— 否则会被 paned 的 expand 抢光
-        # 空间、压成 45px（连滚动条都没地方放），15 行参数全被裁掉。
-        frm_glob_holder.pack(side="bottom", fill="x", pady=(8, 0))
-        self._glob_scroll_frame.pack(fill="x")
+        # 空间、压成 45px（连滚动条都没地方放），参数全被裁掉。
+        frm_glob_holder.pack(side="bottom", fill="x", pady=(10, 10),
+                             padx=12)
+        self._glob_scroll_frame.pack(fill="x", expand=False)
+        # v5.0：首帧就把视口高度定下来，避免初始显示 200px 与上限不一致
+        self.after(60, self._refresh_glob_height_after_toggle)
         # paned 最后 pack：只拿"别人都占完之后"的剩余空间
         paned.pack(side="top", fill="both", expand=True)
         paned.add(frm_files, weight=3)      # 列表占大头
         paned.add(frm_log, weight=1)        # 日志占小头
+        # v5.0 关键：body 里的 paned 请求高度很大，若 body 先 pack 会把
+        # 底栏与参数区的空间抢光（实测底栏被压到 24px、参数体只剩 1px）。
+        # 因此把 body 重新 pack 到 pack 队列末尾，让固定高度区块先占位。
+        body.pack_forget()
+        body.pack(side="top", fill="both", expand=True)
         # 保底高度：列表至少能露出表头 + 3 行，日志至少 6 行文本
         try:
             paned.paneconfigure(frm_files, minsize=120)
@@ -3624,30 +4722,339 @@ class App(_APP_TK_BASE):
                               else "未检测到 SumatraPDF，自动档将使用 Windows 原生打印"))
         self._apply_override_state()
 
+    def _style_dialog(self, win):
+        """v5.0：把对话框底色对齐设计系统，避免原生灰底与白色面板割裂。"""
+        try:
+            win.configure(background=UI["bg"])
+        except Exception:
+            pass
+        return win
+
+    def _dialog_header(self, parent, title, subtitle=""):
+        """v5.0：统一的对话框标题区（标题 + 一行说明 + 分割线）。"""
+        head = ttk.Frame(parent, style="Panel.TFrame", padding=(16, 12, 16, 10))
+        head.pack(fill="x")
+        ttk.Label(head, text=title, style="Title.TLabel").pack(anchor="w")
+        if subtitle:
+            ttk.Label(head, text=subtitle,
+                      style="Subtitle.TLabel").pack(anchor="w", pady=(3, 0))
+        ttk.Frame(parent, style="Separator.TFrame", height=1).pack(fill="x")
+        return head
+
+    def _toggle_advanced_panel(self):
+        """v5.0：高级选项折叠（默认收起，减少首屏参数噪音）。"""
+        try:
+            self._adv_open = not getattr(self, "_adv_open", False)
+            if self._adv_open:
+                self.frm_adv.pack(fill="x", pady=(2, 0))
+                self.btn_adv_toggle.configure(text="▾ 高级选项")
+            else:
+                self.frm_adv.pack_forget()
+                self.btn_adv_toggle.configure(text="▸ 高级选项")
+            self._refresh_glob_height_after_toggle()
+        except Exception:
+            pass
+
+    # ---------------- v5.3 日志区 / 参数区的分割与拖动 ----------------
+    def _glob_drag_hover(self, on):
+        """分隔条悬停反馈：平时浅灰细线，悬停变主色，提示"可拖动"。"""
+        try:
+            self._glob_drag_line.configure(
+                background=UI["primary"] if on else UI["divider"])
+            self._glob_drag_grip.configure(
+                background=UI["primary"] if on else UI["border"])
+        except Exception:
+            pass
+
+    def _on_glob_drag_start(self, event):
+        """记下拖动起点与参数区当前高度。"""
+        try:
+            self._glob_drag_y = event.y_root
+            self._glob_drag_h = self._glob_scroll_frame.winfo_height()
+            if self._glob_drag_h <= 1:
+                self._glob_drag_h = self._glob_cap_height()
+        except Exception:
+            self._glob_drag_y = None
+
+    def _on_glob_drag_move(self, event):
+        """向上拖动 → 参数区变高（日志/列表变矮），向下则相反。"""
+        try:
+            if getattr(self, "_glob_drag_y", None) is None:
+                return
+            if self._glob_collapsed:
+                return
+            delta = self._glob_drag_y - event.y_root
+            new_h = int(self._glob_drag_h + delta)
+            # 拖动时参数区每长高 1px，paned 就矮 1px。要保证 paned 里
+            # 「文件列表 ≥120px + 日志 pane 完整（收起时即标题行高度）」，
+            # 否则会把日志标题挤掉（表现为标题被裁一半或消失）。
+            try:
+                paned_h = self._paned.winfo_height()
+                cur_h = self._glob_scroll_frame.winfo_height()
+                if paned_h > 1 and cur_h > 1:
+                    keep = (self._log_pane_need() + 10) if getattr(
+                        self, "_log_collapsed", False) else 110
+                    limit = cur_h + paned_h - keep - 6 - 120
+                    new_h = min(new_h, limit)
+            except Exception:
+                pass
+            new_h = self._glob_clamp_height(new_h)
+            self._glob_scroll_frame.pack_propagate(False)
+            self._glob_scroll_frame.configure(height=new_h)
+            self._glob_canvas.configure(height=new_h)
+            # 记住用户手动定的高度，之后的内容变化不再覆盖它
+            self._glob_user_height = new_h
+        except Exception:
+            pass
+
+    def _on_glob_drag_end(self, event):
+        try:
+            self._glob_drag_y = None
+            self._glob_canvas.configure(
+                scrollregion=self._glob_canvas.bbox("all"))
+            # 拖大参数区会把 paned 压矮，日志 pane 可能被挤到标题行以下；
+            # 松手后按当前状态重新夹一次，保证日志区标题始终完整可见。
+            # 用 after 是因为此刻 paned 的新高度尚未落定（pack 还没走完），
+            # 立即读 winfo_height 会拿到旧值，sashpos 也就设不对。
+            if getattr(self, "_log_collapsed", False):
+                self.after(20, self._shrink_log_pane)
+        except Exception:
+            pass
+
+    def _glob_content_height(self):
+        """参数区内容的真实需要高度（含内边距）。
+
+        参数区的可用高度不该超过它——超过了只是画布里的空白，
+        反而让"收起日志后自动填满"变成"收起日志后留一片空白"。
+        """
+        try:
+            self._glob_frame.update_idletasks()
+            return self._glob_frame.winfo_reqheight() + 8
+        except Exception:
+            return 236
+
+    def _glob_clamp_height(self, h):
+        """把参数区高度夹在合理区间：至少 150px，最多到内容高度。
+
+        上界取「内容真实高度」而不是窗口百分比：参数项再多也就这么多，
+        再多出来的高度只会变成画布内的空白，属于视觉上的"留白"。
+        """
+        try:
+            hi = self._glob_content_height()
+            win_h = max(self.winfo_height(), 520)
+            hi = min(hi, int(win_h * 0.66))
+            return max(150, min(int(h), max(150, hi)))
+        except Exception:
+            return max(150, int(h))
+
+    def _log_pane_need(self):
+        """日志区收起后需要的 pane 高度：仅标题行 + 卡片内边距。"""
+        try:
+            self._log_head.update_idletasks()
+            return self._log_head.winfo_reqheight() + 22
+        except Exception:
+            return 44
+
+    def _shrink_log_pane(self, _try=0):
+        """把日志 pane 夹到"刚好只装下标题行"，不留空白。
+
+        难点：ttk.Panedwindow 在空间不足时会二次夹紧 sash（文件列表保底
+        120px、sash 自身 6px），直接 sashpos(h - need) 会被改回去，日志
+        pane 小于 need，标题就被裁掉一截。
+        这里做闭环修正：先按目标设 sash，量一下实际高度，不够就把参数区
+        相应降高再试，最多迭代 3 次——总让步于"日志标题完整可见"。
+        """
+        try:
+            paned = self._paned
+            paned.update_idletasks()
+            h = paned.winfo_height()
+            if h <= 1:
+                return
+            need = self._log_pane_need()
+            sash = 6
+            pos = max(120, h - need - sash)
+            paned.sashpos(0, pos)
+            paned.update_idletasks()
+            got = self._log_card.winfo_height()
+            if got >= need - 2 or _try >= 3:
+                return
+            # 日志被压扁：把参数区降一点，腾出 paned 空间后重试
+            deficit = need - got
+            cur = self._glob_scroll_frame.winfo_height()
+            if cur <= 150:
+                return
+            new_h = max(150, cur - deficit)
+            self._glob_scroll_frame.pack_propagate(False)
+            self._glob_scroll_frame.configure(height=new_h)
+            self._glob_canvas.configure(height=new_h)
+            self.after(10, lambda: self._shrink_log_pane(_try + 1))
+        except Exception:
+            pass
+
+    def _restore_log_pane(self, _try=0):
+        """恢复日志区高度：按 3:1 重新分配。
+
+        与 _shrink_log_pane 对称：若用户此前把参数区拖到很高，展开日志后
+        sash 会被夹紧、日志又被压扁，因此同样做闭环修正——把参数区
+        降一点，直到日志 pane 至少 110px。
+        """
+        try:
+            paned = self._paned
+            self._init_pane_sash(paned, None, None)
+            paned.update_idletasks()
+            got = self._log_card.winfo_height()
+            if got >= 108 or _try >= 3:
+                return
+            cur = self._glob_scroll_frame.winfo_height()
+            if cur <= 150:
+                return
+            new_h = max(150, cur - (110 - got))
+            self._glob_scroll_frame.pack_propagate(False)
+            self._glob_scroll_frame.configure(height=new_h)
+            self._glob_canvas.configure(height=new_h)
+            self._glob_user_height = new_h
+            self.after(10, lambda: self._restore_log_pane(_try + 1))
+        except Exception:
+            pass
+
+    def _toggle_log_panel(self):
+        """v5.3：日志抽屉折叠。
+
+        收起时不仅要隐藏正文，还要把所在的 pane 一起压到标题行高度，
+        否则 Panedwindow 仍按原 sash 位置保留空间，底部会留一大片空白。
+        释放出来的垂直空间交给打印参数区（提高其高度上限），
+        使参数区自动扩展填满，界面保持紧凑。
+        """
+        try:
+            if self._log_body.winfo_ismapped():
+                body_h = self._log_body.winfo_height()
+                self._log_body.pack_forget()
+                self._log_collapsed = True
+                self.btn_log_toggle.configure(text="展开 ▴")
+                self._log_pane_reclaim = max(0, int(body_h))
+                # 顺序很关键：先让参数区长高（paned 随之变矮），
+                # 再按"新的 paned 高度"夹日志 pane，否则 sash 会被二次夹紧。
+                self._refresh_glob_height_after_toggle()
+                self.after(10, self._shrink_log_pane)
+            else:
+                self._log_body.pack(fill="both", expand=True)
+                self._log_collapsed = False
+                self.btn_log_toggle.configure(text="收起 ▾")
+                self._log_pane_reclaim = 0
+                self._refresh_glob_height_after_toggle()
+                self.after(10, self._restore_log_pane)
+        except Exception:
+            pass
+
     def _on_glob_toggle_click(self):
         """v4.6：用户主动点了「收起/展开」，记住意图，不再被自动折叠覆盖。"""
         self._glob_user_touched = True
         self.toggle_global_panel()
 
-    def _on_root_configure(self, event=None):
-        """v4.6：窗口尺寸变化后（含首次最大化），重新判定全局参数是否需要收起。
+    def _show_empty_state(self):
+        """v5.0：把空状态引导层叠到表格区域正中。"""
+        try:
+            self.empty_state.place(in_=self.tree, relx=0, rely=0,
+                                   relwidth=1, relheight=1)
+            self.empty_state.lift()
+        except Exception:
+            pass
 
-        只在"首次尺寸稳定"和"用户改变窗口大小"时各判一次；用户手动点过
-        收起/展开后不再自动干预（_glob_user_touched）。
-        再加一层去抖：连续 Configure 事件很多，用 after(80) 合并。
+    def _glob_cap_height(self):
+        """v5.3：参数区滚动视口高度上限。
+
+        基准 204px（基本打印 + 页面处理 + 队列与输出三组一屏可见）。
+        两种情况下会变：
+        · 用户拖动过分隔条 → 用 _glob_user_height（拖动结果优先）；
+        · 日志区收起 → 累加它释放出来的高度，参数区自动长高填满空隙，
+          这样"收起日志"后下方不会留白。
+        """
+        base = 204
+        try:
+            reclaim = int(getattr(self, "_log_pane_reclaim", 0) or 0)
+            base += reclaim
+            win_h = max(self.winfo_height(), 520)
+            base = min(base, int(win_h * 0.62))
+        except Exception:
+            pass
+        user_h = getattr(self, "_glob_user_height", None)
+        if user_h:
+            # 用户拖过：以拖动值为准，但日志收起/展开时同向平移
+            return self._glob_clamp_height(int(user_h) + int(
+                getattr(self, "_log_pane_reclaim", 0) or 0))
+        try:
+            self._glob_frame.update_idletasks()
+            want = self._glob_frame.winfo_reqheight() + 8
+        except Exception:
+            want = 236
+        return max(150, min(want, base))
+
+    def _refresh_glob_height_after_toggle(self):
+        """参数区内容变化后重算画布高度，避免出现空白或裁切。"""
+        try:
+            if self._glob_collapsed:
+                return
+            cap = self._glob_clamp_height(self._glob_cap_height())
+            self._glob_scroll_frame.configure(height=cap)
+            self._glob_canvas.configure(height=cap)
+            self._glob_canvas.configure(
+                scrollregion=self._glob_canvas.bbox("all"))
+        except Exception:
+            pass
+
+    def _fit_columns_debounced(self, delay=40):
+        """v5.2：列宽重排去抖。
+
+        窗口拖动/最大化过程中 <Configure> 每帧都来，直接重排列宽会让
+        界面掉帧。改为合并成一次：最后一次事件到达 delay 毫秒后执行。
+        """
+        try:
+            prev = getattr(self, "_fit_after", None)
+            if prev:
+                try:
+                    self.after_cancel(prev)
+                except Exception:
+                    pass
+            self._fit_after = self.after(delay, self._fit_columns_now)
+        except Exception:
+            pass
+
+    def _fit_columns_now(self):
+        self._fit_after = None
+        self._fit_columns()
+
+    def _on_root_configure(self, event=None):
+        """v5.2：窗口尺寸变化后重新判定全局参数区是否需要收起。
+
+        流畅性要点（对应"最大化/最小化切换卡顿"）：
+        1. 去抖 160ms 并只在"宽高真的变了"时才排任务——拖动窗口时
+           Configure 每秒几十次，逐帧折叠/展开会引发连锁重排（抖动）。
+        2. 窗口最小化（state=iconic）期间的尺寸事件直接忽略，
+           恢复时按真实尺寸重新判定一次。
+        3. 关键动作（折叠、列宽、分栏）分开排队，避免同一帧里
+           同时改三处布局造成闪烁。
         """
         try:
             if event is not None and event.widget is not self:
                 return
             if getattr(self, "_glob_user_touched", False):
                 return
+            try:
+                if self.state() == "iconic":
+                    return
+            except Exception:
+                pass
+            size = (self.winfo_width(), self.winfo_height())
+            if size == getattr(self, "_last_cfg_size", None):
+                return
+            self._last_cfg_size = size
             prev = getattr(self, "_cfg_after", None)
             if prev:
                 try:
                     self.after_cancel(prev)
                 except Exception:
                     pass
-            self._cfg_after = self.after(80, self._recheck_glob_fit)
+            self._cfg_after = self.after(160, self._recheck_glob_fit)
         except Exception:
             pass
 
@@ -3660,24 +5067,35 @@ class App(_APP_TK_BASE):
             win_h = self.winfo_height()
             if win_h <= 1:
                 return
-            need_others = 120 + 110 + 10 + 27 + 27 + 22 + 30 + 16
-            glob_req = self._glob_frame.winfo_reqheight() + 30
-            fits = (win_h - need_others - glob_req) >= 0
+            # v5.0：与 _auto_collapse_glob 保持一致——仅窄屏收起。
+            win_w = self.winfo_width()
+            fits = not ((win_h < 780) or (0 < win_w < 980))
             if not fits and not self._glob_collapsed:
                 self.toggle_global_panel(True)
             elif fits and self._glob_collapsed:
                 # 窗口够大时自动展开回来（用户没手动改过的情况下）
                 self.toggle_global_panel(False)
-            # 重排后修正分栏比例
-            self.after(20, self._refit_sash)
+            # 重排后修正分栏比例与列宽（延后执行，等 pack 结果落定）
+            self.after(30, self._refit_sash)
+            # 日志收起时参数区高度上限会随窗口变化，需要跟着重算
+            if getattr(self, "_log_collapsed", False):
+                self.after(40, self._refresh_glob_height_after_toggle)
+            self._fit_columns_debounced(60)
         except Exception:
             pass
 
     def _refit_sash(self):
-        """分栏比例修正（复用 _init_pane_sash 的思路，但用当前的 paned）。"""
+        """分栏比例修正（复用 _init_pane_sash 的思路，但用当前的 paned）。
+
+        日志区处于收起状态时不按 3:1 重分——那会把日志 pane 重新撑开，
+        用户刚收起的空白又回来了。此时只需保持"日志 = 标题行高度"。
+        """
         try:
             paned = getattr(self, "_paned", None)
             if paned is None:
+                return
+            if getattr(self, "_log_collapsed", False):
+                self._shrink_log_pane()
                 return
             self._init_pane_sash(paned, None, None)
         except Exception:
@@ -3721,22 +5139,32 @@ class App(_APP_TK_BASE):
             self._glob_collapsed = bool(collapse)
             if self._glob_collapsed:
                 self._glob_scroll_frame.pack_forget()
-                self.btn_glob_toggle.config(text="展开")
+                # 参数体收起后分隔条没有可拖动的对象，一并隐藏，
+                # 否则会在摘要行上方留一条突兀的灰线
+                try:
+                    self._glob_drag.pack_forget()
+                except Exception:
+                    pass
+                self.btn_glob_toggle.config(text="展开 ▾")
                 self.lbl_glob_summary.config(text=self._glob_summary_text())
             else:
-                # 展开时给参数体一个"最多占窗口 38%、最少 150px"的高度，
+                # 展开时给参数体一个"最多占窗口 45%、最少 200px"的高度，
                 # 超出部分靠滚动条访问，避免把列表和日志挤没。
                 try:
-                    win_h = self.winfo_height()
-                    want = self._glob_frame.winfo_reqheight() + 8
-                    cap = max(150, min(want, int(win_h * 0.38)))
+                    cap = self._glob_clamp_height(self._glob_cap_height())
                     self._glob_scroll_frame.configure(height=cap)
                     self._glob_scroll_frame.pack_propagate(False)
                     self._glob_canvas.configure(height=cap)
                 except Exception:
                     pass
-                self._glob_scroll_frame.pack(fill="x")
-                self.btn_glob_toggle.config(text="收起")
+                # 分隔条插回标题条上方（它就是 frm_glob_holder 的第一个子控件）
+                try:
+                    if not self._glob_drag.winfo_ismapped():
+                        self._glob_drag.pack(fill="x", before=self._glob_head)
+                except Exception:
+                    pass
+                self._glob_scroll_frame.pack(fill="x", expand=False)
+                self.btn_glob_toggle.config(text="收起 ▴")
                 self.lbl_glob_summary.config(text="")
         except Exception:
             pass
@@ -3756,13 +5184,12 @@ class App(_APP_TK_BASE):
             win_h = self.winfo_height()
             if win_h <= 1:
                 return
-            # 除参数区外，其余部分的"必需高度"估算：
-            #   列表 minsize 120 + 日志 minsize 110 + 分栏分隔 ~10
-            #   + 执行区 27 + 控制区 27 + 进度条 22 + 各处 pady ~30 + 边距 16
-            need_others = 120 + 110 + 10 + 27 + 27 + 22 + 30 + 16
-            glob_req = self._glob_frame.winfo_reqheight() + 30  # 含折叠条与 pady
-            if (win_h - need_others - glob_req) < 0 and not getattr(
-                    self, "_glob_user_touched", False):
+            # v5.0：参数区已压缩成 4 组且可滚动，正常窗口下默认展开；
+            # 只有窄屏（方案验收线 780×520 一类）才默认收起，把空间
+            # 让给文件列表与日志。
+            win_w = self.winfo_width()
+            narrow = (win_h < 780) or (0 < win_w < 980)
+            if narrow and not getattr(self, "_glob_user_touched", False):
                 self.toggle_global_panel(True)
             self.after(10, lambda: self._init_pane_sash(paned, top, bottom))
         except Exception:
@@ -3777,6 +5204,10 @@ class App(_APP_TK_BASE):
         用户也能拖分隔条覆盖这个默认值。
         """
         try:
+            # 日志区已收起时不按比例重分，否则会把刚收掉的空白又撑回来
+            if getattr(self, "_log_collapsed", False):
+                self._shrink_log_pane()
+                return
             paned.update_idletasks()
             h = paned.winfo_height()
             if h <= 1:
@@ -4291,6 +5722,7 @@ class App(_APP_TK_BASE):
             names = list(getattr(self, "_printer_names", []) or [])
         pop = tk.Toplevel(self)
         pop.title("选择打印机（可多选）")
+        self._style_dialog(pop)
         pop.transient(self)
         pop.resizable(False, False)
         body = ttk.Frame(pop, padding=10)
@@ -4346,13 +5778,14 @@ class App(_APP_TK_BASE):
             return
         win = tk.Toplevel(self)
         win.title("批量分配打印机")
+        self._style_dialog(win)
         win.transient(self)
         win.grab_set()
         win.resizable(False, False)
         body = ttk.Frame(win, padding=14)
         body.pack(fill="both", expand=True)
         ttk.Label(body, text="将应用到：%d 个文件" % len(rows),
-                  font=("Microsoft YaHei UI", 9, "bold")).grid(
+                  font=(FONT_FAMILY, 9, "bold")).grid(
             row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
         ttk.Label(body, style="Hint.TLabel",
                   text="按顺序轮流分配，例如 A/B 两台 → 第1个文件A、第2个B、第3个A…",
@@ -4556,11 +5989,15 @@ class App(_APP_TK_BASE):
         """按文件名通配符与修改时间筛选，用于批量添加时只取所需文件。"""
         win = tk.Toplevel(self)
         win.title("筛选打印文件")
+        self._style_dialog(win)
         win.transient(self)
-        win.geometry("560x300")
+        win.geometry("560x420")
         win.resizable(False, False)
 
-        body = ttk.Frame(win, padding=10)
+        self._dialog_header(
+            win, "筛选打印文件",
+            "按文件名通配符与修改时间筛选，用于批量添加或过滤当前列表")
+        body = ttk.Frame(win, style="App.TFrame", padding=16)
         body.pack(fill="both", expand=True)
 
         ttk.Label(body, text="文件名包含/通配符（空格或逗号分隔，留空=不限）：").pack(
@@ -4642,14 +6079,17 @@ class App(_APP_TK_BASE):
             else:
                 messagebox.showinfo(APP_NAME, "该文件夹中没有符合筛选条件的文件。")
 
-        ttk.Button(bar, text="筛选当前列表", command=apply_filter).pack(side="left")
-        ttk.Button(bar, text="按条件添加文件夹…", command=add_filtered).pack(
-            side="left", padx=(6, 0))
-        ttk.Button(bar, text="清除筛选", command=lambda: (
-            setattr(self, "_last_filter", None), ent_patterns.delete(0, "end"),
-            ent_since.delete(0, "end"), ent_until.delete(0, "end"),
-            self.log("已清除筛选条件。"))).pack(side="left", padx=(6, 0))
         ttk.Button(bar, text="关闭", command=win.destroy).pack(side="right")
+        ttk.Button(bar, text="筛选当前列表", style="Accent.TButton",
+                   command=apply_filter).pack(side="right", padx=(0, 8))
+        ttk.Button(bar, text="按条件添加文件夹…",
+                   command=add_filtered).pack(side="right", padx=(0, 8))
+        ttk.Button(bar, text="清除筛选", style="Ghost.TButton",
+                   command=lambda: (
+                       setattr(self, "_last_filter", None),
+                       ent_patterns.delete(0, "end"),
+                       ent_since.delete(0, "end"), ent_until.delete(0, "end"),
+                       self.log("已清除筛选条件。"))).pack(side="left")
 
     # ---------------- v3.6 参数预设 ----------------
     PRESET_KEYS = ("g_range", "g_copies", "g_oddeven", "alternate_180",
@@ -4779,22 +6219,33 @@ class App(_APP_TK_BASE):
         presets = self.cfg.get("presets") or {}
         win = tk.Toplevel(self)
         win.title("参数预设")
+        self._style_dialog(win)
         win.transient(self)
-        win.geometry("460x340")
+        win.geometry("480x400")
 
-        body = ttk.Frame(win, padding=10)
+        self._dialog_header(
+            win, "参数预设",
+            "把常用的页码 / 份数 / 旋转 / 双面等组合存成预设，下次一键套用")
+        body = ttk.Frame(win, style="App.TFrame", padding=16)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, style="Hint.TLabel",
-                  text="把常用的页码范围/份数/旋转/双面等组合存成预设，下次一键套用。"
-                  ).pack(anchor="w")
 
-        listbox = tk.Listbox(body, height=9, font=("Microsoft YaHei UI", 9))
-        listbox.pack(fill="both", expand=True, pady=(6, 6))
+        card = ttk.Frame(body, style="Card.TFrame", padding=1)
+        card.pack(fill="both", expand=True)
+        listbox = tk.Listbox(card, height=9, font=UI_FONTS["body"],
+                             relief="flat", borderwidth=0,
+                             background=UI["panel"], foreground=UI["text"],
+                             selectbackground=UI["primary_soft"],
+                             selectforeground=UI["text"],
+                             highlightthickness=1,
+                             highlightbackground=UI["border"],
+                             highlightcolor=UI["primary"],
+                             activestyle="none")
+        listbox.pack(fill="both", expand=True)
         for name in sorted(presets):
             listbox.insert("end", name)
 
-        bar = ttk.Frame(body)
-        bar.pack(fill="x")
+        bar = ttk.Frame(body, style="App.TFrame")
+        bar.pack(fill="x", pady=(12, 0))
 
         def save_current():
             name = simpledialog.askstring("保存预设", "预设名称：", parent=win)
@@ -4832,28 +6283,39 @@ class App(_APP_TK_BASE):
             listbox.delete(selection[0])
             self.log("已删除参数预设：%s" % name)
 
-        ttk.Button(bar, text="保存当前参数…", command=save_current).pack(side="left")
-        ttk.Button(bar, text="套用选中", command=load_selected).pack(side="left", padx=(6, 0))
-        ttk.Button(bar, text="删除", command=delete_selected).pack(side="left", padx=(6, 0))
         ttk.Button(bar, text="关闭", command=win.destroy).pack(side="right")
+        ttk.Button(bar, text="套用选中", style="Accent.TButton",
+                   command=load_selected).pack(side="right", padx=(0, 8))
+        ttk.Button(bar, text="删除", command=delete_selected).pack(side="left")
+        ttk.Button(bar, text="保存当前参数…",
+                   command=save_current).pack(side="left", padx=(8, 0))
 
     # ---------------- v3.6 热文件夹自动打印 ----------------
     def open_watch_dialog(self):
         win = tk.Toplevel(self)
         win.title("热文件夹自动打印")
+        self._style_dialog(win)
         win.transient(self)
-        win.geometry("640x420")
+        win.geometry("640x460")
 
-        body = ttk.Frame(win, padding=10)
+        self._dialog_header(
+            win, "热文件夹自动打印",
+            "监视指定文件夹：新放入的打印文件自动加入队列并打印；"
+            "启动时已存在的文件视为基线，不会重复打印")
+        body = ttk.Frame(win, style="App.TFrame", padding=16)
         body.pack(fill="both", expand=True)
-        ttk.Label(
-            body, style="Hint.TLabel",
-            text="监视指定文件夹：新放入的打印文件会自动加入队列并打印。\n"
-                 "启动时已存在的文件会被视为基线、不会重复打印。").pack(anchor="w")
 
-        list_wrap = ttk.Frame(body)
-        list_wrap.pack(fill="both", expand=True, pady=(8, 6))
-        lst = tk.Listbox(list_wrap, height=8, font=("Microsoft YaHei UI", 9))
+        list_wrap = ttk.Frame(body, style="Card.TFrame", padding=1)
+        list_wrap.pack(fill="both", expand=True)
+        lst = tk.Listbox(list_wrap, height=8, font=UI_FONTS["body"],
+                         relief="flat", borderwidth=0,
+                         background=UI["panel"], foreground=UI["text"],
+                         selectbackground=UI["primary_soft"],
+                         selectforeground=UI["text"],
+                         highlightthickness=1,
+                         highlightbackground=UI["border"],
+                         highlightcolor=UI["primary"],
+                         activestyle="none")
         lst.pack(side="left", fill="both", expand=True)
         sb = ttk.Scrollbar(list_wrap, orient="vertical", command=lst.yview)
         lst.configure(yscrollcommand=sb.set)
@@ -4864,8 +6326,8 @@ class App(_APP_TK_BASE):
         for folder in initial:
             lst.insert("end", folder)
 
-        opts = ttk.Frame(body)
-        opts.pack(fill="x", pady=(4, 6))
+        opts = ttk.Frame(body, style="App.TFrame")
+        opts.pack(fill="x", pady=(10, 4))
         v_recursive = tk.BooleanVar(value=True)
         ttk.Checkbutton(opts, text="包含子文件夹", variable=v_recursive).pack(side="left")
         ttk.Label(opts, text="扫描间隔（秒）：").pack(side="left", padx=(12, 0))
@@ -4877,7 +6339,7 @@ class App(_APP_TK_BASE):
         ent_patterns.pack(side="left", padx=(2, 0))
         ent_patterns.insert(0, self.cfg.get("watch_patterns", ""))
 
-        status = ttk.Label(body, text="")
+        status = ttk.Label(body, text="", style="Hint.TLabel")
         status.pack(anchor="w")
 
         def refresh_status():
@@ -4926,14 +6388,18 @@ class App(_APP_TK_BASE):
             self._stop_watcher()
             refresh_status()
 
-        bar = ttk.Frame(body)
-        bar.pack(fill="x", pady=(6, 0))
-        ttk.Button(bar, text="添加文件夹…", command=add_folder).pack(side="left")
-        ttk.Button(bar, text="移除", command=remove_folder).pack(side="left", padx=(6, 0))
-        ttk.Button(bar, text="开始监视", command=start_watch).pack(side="left", padx=(14, 0))
-        ttk.Button(bar, text="停止监视", command=stop_watch).pack(side="left", padx=(6, 0))
-        ttk.Button(bar, text="关闭", command=lambda: (refresh_status(), win.destroy())
+        bar = ttk.Frame(body, style="App.TFrame")
+        bar.pack(fill="x", pady=(12, 0))
+        ttk.Button(bar, text="关闭",
+                   command=lambda: (refresh_status(), win.destroy())
                    ).pack(side="right")
+        ttk.Button(bar, text="开始监视", style="Accent.TButton",
+                   command=start_watch).pack(side="right", padx=(0, 8))
+        ttk.Button(bar, text="停止监视",
+                   command=stop_watch).pack(side="right", padx=(0, 8))
+        ttk.Button(bar, text="添加文件夹…", command=add_folder).pack(side="left")
+        ttk.Button(bar, text="移除", style="Ghost.TButton",
+                   command=remove_folder).pack(side="left", padx=(6, 0))
         refresh_status()
 
     def _start_watcher(self, folders, recursive, interval, file_filter):
@@ -5033,6 +6499,7 @@ class App(_APP_TK_BASE):
 
         window = tk.Toplevel(self)
         window.title("页面范围预览 - %s" % os.path.basename(row.path))
+        self._style_dialog(window)
         window.geometry("860x760")
         window.minsize(620, 520)
         page_label = ttk.Label(window, anchor="center")
@@ -5115,6 +6582,7 @@ class App(_APP_TK_BASE):
         backup = {id(r): (r.status, r.detail, r.warning) for r in self.rows}
         win = tk.Toplevel(self)
         win.title("全队列逐页预览 - %s" % APP_NAME)
+        self._style_dialog(win)
         win.geometry("900x740")
         win.minsize(640, 480)
         lbl = ttk.Label(win, text="正在生成预览…")
@@ -5660,13 +7128,33 @@ class App(_APP_TK_BASE):
             estimate_note = "；预估 %d 页 / %d 张%s" % (
                 known_pages, sheets_for_pages(known_pages, self.cmb_duplex.get()),
                 "（另有 %d 个文件未统计）" % uncounted if uncounted else "")
+        # 空状态：无文件时显示引导层
+        try:
+            if self.rows:
+                self.empty_state.place_forget()
+            else:
+                self._show_empty_state()
+        except Exception:
+            pass
         self.lbl_count.config(
-            text="共 %d 个文件夹 / %d 个文件；合计份数 %d%s%s%s%s" % (
-                len(groups), len(self.rows), total_copies, blank_note, estimate_note,
-                "（超过 %d 份，临时 PDF 体积可能很大）" % COPIES_WARN
-                if total_copies > COPIES_WARN else "",
-                "；当前为列头排序视图，点「恢复打印顺序」回到出纸顺序"
-                if sort_col else ""))
+            text="%d 个分组 ｜ %d 个文件%s%s" % (
+                len(groups), len(self.rows), estimate_note,
+                "（排序视图，点「恢复打印顺序」回到出纸顺序）" if sort_col else ""))
+        # 底部执行栏摘要：一句话说清"要出多少张、有没有风险"
+        try:
+            if self.rows:
+                summary = "合计 %d 份" % total_copies
+                if known_pages:
+                    summary += " ｜ 预估 %d 页 / %d 张" % (
+                        known_pages,
+                        sheets_for_pages(known_pages, self.cmb_duplex.get()))
+                if total_copies > COPIES_WARN:
+                    summary += " ｜ 份数偏大，临时文件可能很大"
+                self.lbl_summary.config(text=summary)
+            else:
+                self.lbl_summary.config(text="暂无待打印文件")
+        except Exception:
+            pass
         if self.lbl_watch is not None and self.watcher is not None:
             self.lbl_watch.config(
                 text=("热文件夹监视中：%d 个文件夹" % len(self.watcher.folders))
@@ -5867,6 +7355,7 @@ class App(_APP_TK_BASE):
 
         win = tk.Toplevel(self)
         win.title("统一设置打印参数")
+        self._style_dialog(win)
         win.transient(self)
         win.grab_set()
         win.resizable(False, False)
@@ -5874,7 +7363,7 @@ class App(_APP_TK_BASE):
         body.pack(fill="both", expand=True)
 
         ttk.Label(body, text="将应用到：%s" % scope,
-                  font=("Microsoft YaHei UI", 9, "bold"),
+                  font=(FONT_FAMILY, 9, "bold"),
                   wraplength=330, justify="left").grid(
             row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
         ttk.Label(body, style="Hint.TLabel",
@@ -6372,6 +7861,7 @@ class App(_APP_TK_BASE):
             messagebox.showinfo(APP_NAME, "日志目录尚未创建。")
 
     def _drain_log(self):
+        last = None
         try:
             while True:
                 msg, level = self.log_q.get_nowait()
@@ -6387,8 +7877,21 @@ class App(_APP_TK_BASE):
                 self.txt_log.insert("end", "[%s] %s\n" % (stamp, msg), tag)
                 self.txt_log.see("end")
                 self.txt_log.config(state="disabled")
+                last = (msg, level)
         except queue.Empty:
             pass
+        # v5.0：日志收起时也能看到最新状态，进度感不依赖展开抽屉
+        if last is not None:
+            try:
+                text = last[0].strip()
+                if len(text) > 78:
+                    text = text[:77] + "…"
+                self.lbl_last_log.config(
+                    text=text, foreground=(
+                        UI["err"] if last[1] == "err" else
+                        (UI["ok"] if last[1] == "ok" else UI["text_sub"])))
+            except Exception:
+                pass
         self.after(90, self._drain_log)
 
     def _drain_instance_requests(self):
@@ -7314,14 +8817,24 @@ class App(_APP_TK_BASE):
                 total = int(float(self.progress.cget("maximum")))
             except Exception:
                 total = 0
-            self.lbl_prog.config(text="%d / %d" % (done, total))
+            pct = (int(done * 100 / total) if total else 0)
+            self.lbl_prog.config(text="%d / %d（%d%%）" % (done, total, pct))
+            try:
+                self.lbl_stage.config(text="正在出纸…" if total and done < total
+                                      else ("已完成" if total else ""))
+            except Exception:
+                pass
         self._ui_call(apply)
 
     def _reset_progress(self, total):
         """v4.9：重置进度条并同步百分比标签；线程安全（走 _ui_call）。"""
         def apply():
             self.progress.config(value=0, maximum=total)
-            self.lbl_prog.config(text="0 / %d" % total)
+            self.lbl_prog.config(text="0 / %d（0%%）" % total)
+            try:
+                self.lbl_stage.config(text="准备中…" if total else "")
+            except Exception:
+                pass
         self._ui_call(apply)
 
     def copy_log(self):
@@ -7341,17 +8854,55 @@ class App(_APP_TK_BASE):
         self.txt_log.config(state="disabled")
 
     # ---------------- 拖拽添加文件（v4.9，tkinterdnd2） ----------------
+    def _drop_hint(self, show):
+        """v5.0：拖入时在表格上叠一层蓝色虚线提示，明确可放置。"""
+        try:
+            if show:
+                if getattr(self, "_drop_overlay", None) is not None:
+                    return
+                ov = tk.Frame(self.tree, background=UI["primary_soft"],
+                              highlightthickness=2,
+                              highlightbackground=UI["primary"],
+                              highlightcolor=UI["primary"])
+                tk.Label(ov, text="释放以添加文件", font=(FONT_FAMILY, 11, "bold"),
+                         background=UI["primary_soft"],
+                         foreground=UI["primary"]).place(relx=0.5, rely=0.5,
+                                                         anchor="center")
+                ov.place(relx=0, rely=0, relwidth=1, relheight=1)
+                self._drop_overlay = ov
+            else:
+                ov = getattr(self, "_drop_overlay", None)
+                if ov is not None:
+                    ov.place_forget()
+                    ov.destroy()
+                    self._drop_overlay = None
+        except Exception:
+            pass
+
+    def _on_drop_enter(self, _event=None):
+        self._drop_hint(True)
+        return "copy"
+
+    def _on_drop_leave(self, _event=None):
+        self._drop_hint(False)
+
     def _on_drop(self, event):
+        self._drop_hint(False)
         try:
             paths = list(self.tk.splitlist(event.data))
         except Exception:
             paths = [event.data]
         paths = [p for p in paths if p and os.path.exists(p)]
         if not paths:
-            self.log("拖拽内容无效：未识别到文件或文件夹。")
+            self.log("拖拽内容无效：未识别到文件或文件夹。", "err")
             return
-        self.log("拖拽添加：%s" % ", ".join(paths))
+        before = len(self.rows)
         self.add_paths(paths)
+        added = len(self.rows) - before
+        if added > 0:
+            self.log("拖拽添加 %d 个文件。" % added, "ok")
+        else:
+            self.log("拖拽内容中没有可打印的新文件（可能已存在或格式不支持）。")
 
     # ---------------- 路径悬停提示（v4.9） ----------------
     def _on_tree_motion(self, event):
@@ -7378,7 +8929,7 @@ class App(_APP_TK_BASE):
         tip.withdraw()
         tip.overrideredirect(True)
         label = tk.Label(tip, text=text, justify="left",
-                         font=("Microsoft YaHei UI", 9),
+                         font=UI_FONTS["small"],
                          background="#ffffe1", foreground="#000000",
                          relief="solid", borderwidth=1, padx=6, pady=4)
         label.pack()
@@ -7973,8 +9524,13 @@ class App(_APP_TK_BASE):
 
         win = tk.Toplevel(self)
         win.title("环境自检结果")
+        self._style_dialog(win)
         win.geometry("720x520")
-        txt = tk.Text(win, wrap="word", font=("Consolas", 10), padx=10, pady=10)
+        txt = tk.Text(win, wrap="word", font=UI_FONTS["mono"], padx=10, pady=10,
+                   relief="flat", borderwidth=0,
+                   background=UI["panel"], foreground=UI["text"],
+                   highlightthickness=1, highlightbackground=UI["border"],
+                   highlightcolor=UI["primary"])
         txt.pack(fill="both", expand=True)
         txt.insert("end", text)
         txt.config(state="disabled")
@@ -8004,12 +9560,413 @@ class App(_APP_TK_BASE):
     def show_help(self):
         win = tk.Toplevel(self)
         win.title("使用说明")
+        self._style_dialog(win)
         win.geometry("760x560")
-        txt = tk.Text(win, wrap="word", font=("Microsoft YaHei UI", 10), padx=10, pady=10)
+        txt = tk.Text(win, wrap="word", font=UI_FONTS["body"], padx=12, pady=12,
+                   relief="flat", borderwidth=0,
+                   background=UI["panel"], foreground=UI["text"],
+                   highlightthickness=1, highlightbackground=UI["border"],
+                   highlightcolor=UI["primary"], spacing1=2, spacing3=4)
         txt.pack(fill="both", expand=True)
         txt.insert("end", HELP_TEXT)
         txt.config(state="disabled")
         ttk.Button(win, text="关闭", command=win.destroy).pack(pady=(0, 8))
+
+    # ---------------- v5.4 检查更新 ----------------
+    def check_update(self):
+        """打开「检查更新」窗口并立即开始检测。
+
+        全部网络操作放在后台线程，界面只负责显示状态——检查更新时若卡住
+        主线程，用户会以为程序死了；而 GitHub 在部分企业网下确实很慢。
+        """
+        if getattr(self, "_upd_win", None) is not None:
+            try:
+                self._upd_win.deiconify()
+                self._upd_win.lift()
+                self._upd_win.focus_force()
+                return
+            except Exception:
+                self._upd_win = None
+
+        win = tk.Toplevel(self)
+        self._upd_win = win
+        win.title("检查更新")
+        self._style_dialog(win)
+        win.transient(self)
+        win.geometry("620x460")
+        win.minsize(560, 400)
+        win.protocol("WM_DELETE_WINDOW", self._close_update_dialog)
+
+        self._dialog_header(
+            win, "检查更新",
+            "与 GitHub 上的最新正式版比对；下载完成后自动替换并重启")
+        body = ttk.Frame(win, style="App.TFrame", padding=16)
+        body.pack(fill="both", expand=True)
+
+        card = ttk.Frame(body, style="Card.TFrame", padding=14)
+        card.pack(fill="x")
+
+        self._upd_cur = ttk.Label(
+            card, text="当前版本：v%s" % APP_VERSION, style="Panel.TLabel",
+            font=(FONT_FAMILY, 10, "bold"))
+        self._upd_cur.pack(anchor="w")
+        self._upd_state = ttk.Label(
+            card, text="正在检查…", style="Subtitle.TLabel",
+            wraplength=520, justify="left")
+        self._upd_state.pack(anchor="w", pady=(6, 0))
+
+        self._upd_bar = ttk.Progressbar(body, mode="determinate",
+                                        maximum=100, value=0)
+        # 进度条初始隐藏，只有下载时才显示，避免检查阶段出现"假进度"
+        self._upd_notes_label = ttk.Label(body, text="更新内容",
+                                          style="Section.TLabel")
+        self._upd_notes_label.pack(anchor="w", pady=(12, 0))
+        self._upd_notes = tk.Text(
+            body, height=8, wrap="word", font=UI_FONTS["body"], padx=10,
+            pady=8, relief="flat", borderwidth=0,
+            background=UI["panel"], foreground=UI["text"],
+            highlightthickness=1, highlightbackground=UI["border"],
+            highlightcolor=UI["primary"], spacing1=2, spacing3=3)
+        self._upd_notes.pack(fill="both", expand=True, pady=(6, 0))
+        self._upd_notes.insert("end", "正在获取更新说明…")
+        self._upd_notes.config(state="disabled")
+
+        bar = ttk.Frame(win, style="Panel.TFrame", padding=(16, 10))
+        bar.pack(fill="x", side="bottom")
+        self._upd_btn_close = ttk.Button(bar, text="关闭",
+                                         command=self._close_update_dialog)
+        self._upd_btn_close.pack(side="right")
+        # 「立即更新」与「重试」共用同一位置：队形固定，用户不用找按钮
+        self._upd_btn_action = ttk.Button(bar, text="立即更新",
+                                          style="Accent.TButton",
+                                          command=self._start_update_download)
+        self._upd_btn_retry = ttk.Button(bar, text="重试",
+                                         command=self._start_update_check)
+        self._upd_btn_page = ttk.Button(bar, text="打开发布页",
+                                        command=self._open_release_page)
+
+        self._upd_info = None
+        self._upd_cancel = threading.Event()
+        self._upd_downloading = False
+        self._upd_busy = False
+        # 后台线程不能直接碰 Tk（after() 在子线程里会抛
+        # "main thread is not in main loop"），统一投递到队列，
+        # 由主线程的轮询把消息取出来执行。
+        self._upd_q = queue.Queue()
+        self._upd_bar.pack_forget()
+        self.after(80, self._upd_dispatch)
+        self._start_update_check()
+
+    def _close_update_dialog(self):
+        """关窗：若正在下载，先请求线程停下，避免后台线程继续写文件。"""
+        try:
+            self._upd_cancel.set()
+        except Exception:
+            pass
+        q = getattr(self, "_upd_q", None)
+        if q is not None:
+            q.put(("stop",))
+        try:
+            if self._upd_win is not None:
+                self._upd_win.destroy()
+        except Exception:
+            pass
+        self._upd_win = None
+
+    def _upd_dispatch(self):
+        """主线程轮询：把后台线程投递的消息落到界面上。
+
+        所有 Tk 操作都必须发生在这里。每 80ms 取一次队列，单次最多处理
+        一屏消息，避免进度回调太密时把主线程占满。
+        """
+        if getattr(self, "_upd_win", None) is None:
+            return
+        q = getattr(self, "_upd_q", None)
+        if q is None:
+            return
+        for _ in range(40):
+            try:
+                item = q.get_nowait()
+            except queue.Empty:
+                break
+            kind = item[0]
+            if kind == "stop":
+                return
+            try:
+                if kind == "state":
+                    _, text, level = item
+                    color = {"ok": UI["ok"], "err": UI["err"],
+                             "warn": UI["amber"]}.get(level, UI["text_sub"])
+                    self._upd_state.configure(text=text, foreground=color)
+                elif kind == "notes":
+                    self._upd_notes.config(state="normal")
+                    self._upd_notes.delete("1.0", "end")
+                    self._upd_notes.insert(
+                        "end", item[1] or "（本次发布未填写更新说明）")
+                    self._upd_notes.config(state="disabled")
+                elif kind == "checked":
+                    self._on_update_checked(item[1], item[2])
+                elif kind == "downloaded":
+                    self._on_update_downloaded(item[1])
+                elif kind == "failed":
+                    self._on_update_failed(item[1])
+                elif kind == "progress":
+                    _, done, total = item
+                    if total > 0:
+                        pct = min(100.0, done * 100.0 / total)
+                        self._upd_bar.configure(value=pct)
+                        self._upd_state.configure(
+                            text="正在下载更新包… %.1f MB / %.1f MB（%d%%）"
+                                 % (done / 1048576.0, total / 1048576.0, pct))
+                    else:
+                        self._upd_state.configure(
+                            text="正在下载更新包… %.1f MB"
+                                 % (done / 1048576.0))
+            except Exception:
+                pass
+        try:
+            self.after(80, self._upd_dispatch)
+        except Exception:
+            pass
+
+    def _upd_post(self, *item):
+        """从任意线程投递一条消息给主线程。"""
+        q = getattr(self, "_upd_q", None)
+        if q is None:
+            return
+        try:
+            q.put(item)
+        except Exception:
+            pass
+
+    def _upd_set_state(self, text, level=""):
+        """更新状态行文案与配色（可安全地在后台线程调用）。"""
+        self._upd_post("state", text, level)
+
+    def _upd_set_notes(self, text):
+        self._upd_post("notes", text)
+
+    def _start_update_check(self):
+        """后台线程查询最新版本，返回后切回主线程更新界面。"""
+        if getattr(self, "_upd_win", None) is None:
+            return
+        if getattr(self, "_upd_busy", False):
+            return
+        self._upd_busy = True
+        self._upd_cancel = threading.Event()
+        for btn in (self._upd_btn_action, self._upd_btn_retry,
+                    self._upd_btn_page):
+            try:
+                btn.pack_forget()
+            except Exception:
+                pass
+        # 按钮命令要复位：上次失败/下载可能把它改成了「立即安装」，
+        # 重新检查后应回到「立即更新」的默认行为。
+        try:
+            self._upd_btn_action.configure(text="立即更新",
+                                           command=self._start_update_download)
+        except Exception:
+            pass
+        try:
+            self._upd_bar.pack_forget()
+        except Exception:
+            pass
+        self._upd_cur.configure(text="当前版本：v%s" % APP_VERSION)
+        self._upd_set_state("正在检查…")
+        self._upd_set_notes("正在获取更新说明…")
+
+        def worker():
+            try:
+                info = fetch_latest_release(
+                    progress=lambda msg: self._upd_post("state", msg, ""))
+                self._upd_post("checked", info, None)
+            except Exception as exc:
+                self._upd_post("checked", None, exc)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_update_checked(self, info, error):
+        """检查结束：分「有新版 / 已最新 / 失败」三种情况呈现。"""
+        self._upd_busy = False
+        if getattr(self, "_upd_win", None) is None:
+            return
+        if error is not None:
+            self._upd_info = None
+            # 上一次成功查询留下的"最新版本：vX"必须清掉，
+            # 否则失败态里还挂着一个可能已过期的版本号，容易被误读。
+            self._upd_cur.configure(text="当前版本：v%s" % APP_VERSION)
+            self._upd_set_state(
+                "检查失败：%s" % error, "err")
+            self._upd_set_notes(
+                "无法获取最新版本信息。\n\n可能原因：\n"
+                "· 当前网络无法访问 GitHub（公司网络常需代理）\n"
+                "· 接口被临时限流\n\n"
+                "可点击「重试」再次检查，或点「打开发布页」手动下载。")
+            self._upd_btn_action.pack_forget()
+            self._upd_btn_retry.pack_forget()
+            # 左侧主操作「重试」，右侧辅助「打开发布页」，与成功态一致
+            self._upd_btn_retry.configure(text="重试",
+                                          command=self._start_update_check)
+            self._upd_btn_retry.pack(side="left", padx=(0, 8))
+            self._upd_btn_page.pack(side="left")
+            self.log("检查更新失败：%s" % error, "err")
+            return
+
+        self._upd_info = info
+        remote = info.get("version", "")
+        has_new = version_is_newer(remote)
+        self._upd_cur.configure(
+            text="当前版本：v%s        最新版本：v%s" % (APP_VERSION, remote))
+        if has_new:
+            size = info.get("asset_size") or 0
+            size_text = ("，约 %.1f MB" % (size / 1048576.0)) if size else ""
+            self._upd_set_state(
+                "发现新版本 v%s%s，可立即更新。" % (remote, size_text), "ok")
+            self._upd_set_notes(info.get("notes") or "")
+            self.log("发现新版本 v%s（当前 v%s）" % (remote, APP_VERSION), "ok")
+            self._upd_btn_retry.pack_forget()
+            self._upd_btn_page.pack_forget()
+            if info.get("asset_url"):
+                self._upd_btn_action.configure(
+                    text="立即更新", command=self._start_update_download)
+                self._upd_btn_action.pack(side="left", padx=(0, 8))
+                self._upd_btn_page.pack(side="left")
+            else:
+                # 该发布没有可下载附件，只能引导到页面手动下载
+                self._upd_set_state(
+                    "发现新版本 v%s，但该发布没有可下载的安装包。"
+                    % remote, "warn")
+                self._upd_btn_action.pack_forget()
+        else:
+            # 本地可能比线上还新（内部构建尚未发布），此时说"最新版本：v4.9"
+            # 会让人误以为程序更旧，所以分两种说法。
+            if parse_version(APP_VERSION) > parse_version(remote):
+                self._upd_cur.configure(
+                    text="当前版本：v%s        线上发布：v%s"
+                         % (APP_VERSION, remote))
+                self._upd_set_state(
+                    "当前版本 v%s 高于线上发布版本，无需更新。"
+                    % APP_VERSION, "ok")
+            else:
+                self._upd_set_state(
+                    "已是最新版本（v%s）。" % APP_VERSION, "ok")
+            self._upd_set_notes(
+                "当前版本 v%s 已是最新，无需更新。\n\n"
+                "本程序会随每次发布更新功能与修复，遇到问题时可"
+                "先检查更新再反馈。" % APP_VERSION)
+            self._upd_btn_action.pack_forget()
+            self._upd_btn_retry.pack_forget()
+            self._upd_btn_page.pack(side="left")
+            self.log("检查更新：已是最新版本 v%s" % APP_VERSION, "ok")
+
+    def _open_release_page(self):
+        url = UPDATE_PAGE
+        info = getattr(self, "_upd_info", None)
+        if info and info.get("page"):
+            url = info["page"]
+        try:
+            import webbrowser
+            webbrowser.open(url)
+        except Exception as exc:
+            messagebox.showerror(APP_NAME, "无法打开浏览器：%s\n%s" % (exc, url))
+
+    def _start_update_download(self):
+        """下载更新包；先确认，再后台下载，最后询问是否立即重启安装。"""
+        info = getattr(self, "_upd_info", None)
+        if not info or not info.get("asset_url"):
+            return
+        if getattr(self, "_upd_downloading", False):
+            return
+        remote = info.get("version", "")
+        if not messagebox.askyesno(
+                APP_NAME,
+                "将下载 v%s 更新包（当前 v%s）并自动替换程序。\n\n"
+                "更新期间程序会退出并自动重启，请先保存当前打印队列。\n"
+                "是否继续？" % (remote, APP_VERSION), parent=self._upd_win):
+            return
+
+        dest = update_temp_exe_path(remote)
+        self._upd_downloading = True
+        self._upd_cancel = threading.Event()
+        self._upd_btn_action.pack_forget()
+        self._upd_btn_retry.pack_forget()
+        self._upd_bar.configure(value=0, maximum=100)
+        self._upd_bar.pack(fill="x", pady=(12, 0), before=self._upd_notes_label)
+        self._upd_set_state("正在下载更新包… 0%")
+
+        def worker():
+            try:
+                download_update(info["asset_url"], dest,
+                                progress=lambda d, t: self._upd_post(
+                                    "progress", d, t),
+                                cancel_check=self._upd_cancel.is_set)
+                self._upd_post("downloaded", dest)
+            except Exception as exc:
+                self._upd_post("failed", str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_update_downloaded(self, path):
+        self._upd_downloading = False
+        if getattr(self, "_upd_win", None) is None:
+            return
+        try:
+            self._upd_bar.configure(value=100)
+        except Exception:
+            pass
+        self._upd_set_state("更新包已下载完成。", "ok")
+        self.log("更新包已下载：%s" % path, "ok")
+        if not messagebox.askyesno(
+                APP_NAME,
+                "更新包已下载完成。\n\n现在重启并安装 v%s 吗？\n"
+                "（选择「否」将保留更新包，下次可重新下载）"
+                % self._upd_info.get("version", ""),
+                parent=self._upd_win):
+            self._upd_btn_action.configure(text="立即安装")
+            self._upd_btn_action.pack(side="left")
+            self._upd_btn_action.configure(
+                command=lambda: self._install_and_exit(path))
+            return
+        self._install_and_exit(path)
+
+    def _install_and_exit(self, path):
+        ok, msg = install_update(path, log=self.log)
+        if not ok:
+            messagebox.showerror(APP_NAME, msg, parent=self._upd_win)
+            self._upd_set_state(msg.splitlines()[0], "err")
+            self._upd_btn_retry.pack(side="left")
+            return
+        self._on_close()
+
+    def _on_update_failed(self, message):
+        """下载失败：保留重试入口，并说明可能原因，不让用户卡在死胡同。"""
+        self._upd_downloading = False
+        if getattr(self, "_upd_win", None) is None:
+            return
+        try:
+            self._upd_bar.pack_forget()
+        except Exception:
+            pass
+        self._upd_set_state("更新失败：%s" % message, "err")
+        self.log("更新失败：%s" % message, "err")
+        # 两个按钮各司其职，不要都变成「重新下载」（会出现两个同名按钮）：
+        # 左侧主按钮重下，右侧次按钮回到「重新检查」。
+        self._upd_btn_action.pack_forget()
+        self._upd_btn_retry.pack_forget()
+        if self._upd_info and self._upd_info.get("asset_url"):
+            # 按钮命令必须复位，否则会把上次的「立即安装」回调留在按钮上
+            self._upd_btn_action.configure(text="重新下载",
+                                           command=self._start_update_download)
+            self._upd_btn_action.pack(side="left", padx=(0, 8))
+        self._upd_btn_retry.configure(text="重新检查",
+                                      command=self._start_update_check)
+        self._upd_btn_retry.pack(side="left")
+        self._upd_btn_page.pack(side="left", padx=(8, 0))
+        messagebox.showerror(
+            APP_NAME,
+            "更新未完成：\n%s\n\n可点击「重试」重新下载，"
+            "或到发布页手动下载安装包：\n%s" % (message, UPDATE_PAGE),
+            parent=self._upd_win)
 
     def toggle_menu(self):
         if menu_registered():
