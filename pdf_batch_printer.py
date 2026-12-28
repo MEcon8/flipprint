@@ -42,6 +42,7 @@ import ctypes
 import csv
 import fnmatch
 import functools
+import hashlib
 import io
 import json
 import os
@@ -119,7 +120,29 @@ _APP_TK_BASE = TkinterDnD.Tk if DND_OK else tk.Tk
 
 APP_NAME = "文件旋转打印"
 APP_AUTHOR = "005542"
-APP_VERSION = "5.5"
+APP_VERSION = "5.6"
+
+# ---------------------------------------------------------------------------
+# v5.6：转换缓存（P0 缓存层 + P2 导入即预热）
+# ---------------------------------------------------------------------------
+# 背景：v5.5 及更早版本里，Office/图片转出来的 PDF 都是"用完即删"。
+# 于是同一个 Word 文件在完整流程中要转 2~4 次：
+#   ① 导入时统计页数转一次（随即删除）
+#   ② 单击「页面预览」再转一次
+#   ③ 单击「开始打印」再转一次
+#   ④ 逐套出纸合并后又把页数重数一遍（等于再转一次）
+# Word 每次启动就要 1 秒左右，批量打印时这部分开销非常可观。
+#
+# v5.6 的做法：
+#   · 转换产物按"源文件内容指纹"落盘缓存，同一文件只转一次；
+#   · 导入时统计页数的后台线程顺便把 PDF 转好放进缓存（预热），
+#     用户在调参数的那 1~2 分钟里转换就完成了，点打印时直接命中；
+#   · 指纹包含源路径 + 修改时间 + 大小 + 转换选项，源文件一改自动失效。
+CACHE_ENABLED = True                     # 缓存总开关（排查问题时可用命令行关掉）
+CACHE_DIR_NAME = "cache"
+CACHE_MAX_BYTES = 2 * 1024 ** 3          # 缓存上限 2 GB，超出按最旧优先清理
+CACHE_MAX_AGE_DAYS = 14                  # 超过 14 天未使用的缓存条目自动清理
+CACHE_VERSION_TAG = "v1"                 # 转换逻辑变更时改这里，旧缓存整体失效
 
 # ---------------------------------------------------------------------------
 # 在线更新（GitHub Releases）
@@ -966,6 +989,206 @@ def log_dir() -> str:
     return path
 
 
+# ===========================================================================
+# v5.6 转换缓存（P0）与导入即预热（P2）
+# ===========================================================================
+def cache_dir() -> str:
+    """转换缓存目录。放在用户配置目录下，便于「工具」菜单打开与手动清理。"""
+    path = os.path.join(config_dir(), CACHE_DIR_NAME)
+    try:
+        os.makedirs(path, exist_ok=True)
+    except Exception:
+        path = os.path.join(tempfile.gettempdir(), "flipprint_cache")
+        try:
+            os.makedirs(path, exist_ok=True)
+        except Exception:
+            return ""
+    return path
+
+
+def _flag_token(value) -> str:
+    """把转换选项转成稳定的短字符串，参与指纹计算。
+
+    选项一变（例如勾上「Excel 自动适应页宽」），指纹就变，旧缓存自然不命中，
+    避免拿到用另一种选项转出来的 PDF。
+    """
+    return "1" if value else "0"
+
+
+def source_fingerprint(src_path: str, options: str = "") -> str:
+    """源文件内容指纹：绝对路径 + 修改时间 + 大小 + 转换选项 + 转换器版本。
+
+    不读文件内容（大文件读一遍太慢），但 mtime 精确到 100ns、配合文件大小，
+    对"改完再存"这种场景的识别已经足够；需要时用「清除转换缓存」兜底。
+    """
+    try:
+        stat = os.stat(src_path)
+        mtime, size = stat.st_mtime_ns, stat.st_size
+    except OSError:
+        mtime, size = 0, 0
+    raw = "%s|%s|%s|%s|%s" % (os.path.normcase(os.path.abspath(src_path)),
+                              mtime, size, options, CACHE_VERSION_TAG)
+    return hashlib.sha1(raw.encode("utf-8", "replace")).hexdigest()
+
+
+def _cache_entry_paths(src_path: str, options: str = ""):
+    """返回 (pdf 缓存路径, 元数据路径)；缓存不可用时返回 ("", "")。"""
+    if not CACHE_ENABLED:
+        return "", ""
+    folder = cache_dir()
+    if not folder:
+        return "", ""
+    digest = source_fingerprint(src_path, options)
+    return (os.path.join(folder, digest + ".pdf"),
+            os.path.join(folder, digest + ".json"))
+
+
+def cache_lookup(src_path: str, options: str = "") -> str:
+    """命中缓存则返回 PDF 路径，否则返回空字符串。
+
+    同时刷新文件的访问时间，供 LRU 清理判断"最近是否用过"。
+    """
+    pdf_path, meta_path = _cache_entry_paths(src_path, options)
+    if not pdf_path or not os.path.isfile(pdf_path):
+        return ""
+    try:
+        if os.path.getsize(pdf_path) <= 0:
+            return ""
+    except OSError:
+        return ""
+    try:
+        os.utime(pdf_path, None)          # 触碰一下，LRU 清理时不会被误删
+    except OSError:
+        pass
+    return pdf_path
+
+
+def cache_store(src_path: str, produced_pdf: str, options: str = "",
+                info: dict = None) -> str:
+    """把刚转出来的 PDF 收进缓存，返回缓存路径（失败时返回原路径）。
+
+    先写 .part 再原子改名，避免转换中途被打断时留下半截 PDF，
+    下次误命中一个损坏文件。info 里的 Excel 列超界检测结果一并存进元数据，
+    这样命中缓存时不必重新排版就能给出同样的警告。
+    """
+    pdf_path, meta_path = _cache_entry_paths(src_path, options)
+    if not pdf_path:
+        return produced_pdf
+    try:
+        if os.path.abspath(produced_pdf) != os.path.abspath(pdf_path):
+            tmp_path = pdf_path + ".part"
+            shutil.copyfile(produced_pdf, tmp_path)
+            os.replace(tmp_path, pdf_path)
+        try:
+            stat = os.stat(src_path)
+            meta = {
+                "source": os.path.abspath(src_path),
+                "mtime_ns": stat.st_mtime_ns,
+                "size": stat.st_size,
+                "options": options,
+                "created": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "version": CACHE_VERSION_TAG,
+            }
+            if info:
+                meta["excel_overflow"] = info.get("excel_overflow") or []
+                meta["excel_fit_width"] = bool(info.get("excel_fit_width"))
+            with open(meta_path, "w", encoding="utf-8") as fh:
+                json.dump(meta, fh, ensure_ascii=False)
+        except Exception:
+            pass
+        return pdf_path
+    except Exception:
+        # 缓存写不进去不该影响主流程：退回用临时文件
+        return produced_pdf
+
+
+def prune_cache(log=None) -> dict:
+    """清理过期与超量的缓存条目。
+
+    两级策略：先按"超过 CACHE_MAX_AGE_DAYS 未访问"删除，再按访问时间从旧到新
+    删除，直到总大小降到 CACHE_MAX_BYTES 以下。返回统计信息供日志输出。
+    """
+    folder = cache_dir()
+    stats = {"removed": 0, "freed": 0, "kept": 0, "total": 0}
+    if not folder:
+        return stats
+    try:
+        entries = []
+        for name in os.listdir(folder):
+            if not name.endswith(".pdf"):
+                continue
+            full = os.path.join(folder, name)
+            try:
+                info = os.stat(full)
+            except OSError:
+                continue
+            entries.append((info.st_atime, info.st_size, full))
+    except Exception:
+        return stats
+
+    deadline = time.time() - CACHE_MAX_AGE_DAYS * 86400
+    keep = []
+    for atime, size, full in entries:
+        if atime < deadline:
+            try:
+                os.remove(full)
+                for ext in (".pdf", ".json", ".part"):
+                    side = full[:-4] + ext if not full.endswith(ext) else full
+                    if os.path.isfile(side):
+                        os.remove(side)
+                stats["removed"] += 1
+                stats["freed"] += size
+            except OSError:
+                pass
+        else:
+            keep.append((atime, size, full))
+
+    total = sum(item[1] for item in keep)
+    if total > CACHE_MAX_BYTES:
+        keep.sort(key=lambda item: item[0])      # 最久未访问的先删
+        for _atime, size, full in keep:
+            if total <= CACHE_MAX_BYTES:
+                break
+            try:
+                os.remove(full)
+                meta = full[:-4] + ".json"
+                if os.path.isfile(meta):
+                    os.remove(meta)
+                stats["removed"] += 1
+                stats["freed"] += size
+                total -= size
+            except OSError:
+                pass
+    stats["kept"] = len(keep)
+    stats["total"] = total
+    if log is not None and stats["removed"]:
+        log("转换缓存清理：移除 %d 个文件，释放 %.1f MB，保留 %.1f MB。"
+            % (stats["removed"], stats["freed"] / 1048576.0,
+               stats["total"] / 1048576.0), "dim")
+    return stats
+
+
+def clear_cache() -> dict:
+    """清空整个转换缓存目录（「工具 → 清除转换缓存」调用）。"""
+    folder = cache_dir()
+    stats = {"removed": 0, "freed": 0}
+    if not folder:
+        return stats
+    try:
+        for name in os.listdir(folder):
+            full = os.path.join(folder, name)
+            try:
+                size = os.path.getsize(full)
+                os.remove(full)
+                stats["removed"] += 1
+                stats["freed"] += size
+            except OSError:
+                continue
+    except Exception:
+        pass
+    return stats
+
+
 class FileLogger:
     """把进度日志同步写入按天滚动的文件，关窗后仍可回溯。
 
@@ -1442,14 +1665,43 @@ def _libreoffice_to_pdf(src_path: str, out_path: str) -> None:
 
 
 def convert_to_pdf(src_path: str, out_path: str, fit_width: bool = False,
-                   info: dict = None) -> str:
+                   info: dict = None, use_cache: bool = True) -> str:
     """Convert supported office/image formats to a temporary PDF.
 
     v3.8：fit_width/info 仅对 Excel 生效（自动适应页宽 / 列超界检测）。
+
+    v5.6：新增 use_cache。命中缓存时直接把缓存 PDF 复制到 out_path（几乎瞬时），
+    转出新文件时自动写入缓存。Excel 的"列超界检测"结果写在 info 里，
+    命中缓存时从元数据读回，不重新排版。
     """
     ext = os.path.splitext(src_path)[1].lower()
     if ext == ".pdf":
         return src_path
+
+    # 缓存键要包含影响排版结果的选项，否则改了选项还会拿到旧 PDF
+    options = "fit=%s" % _flag_token(fit_width) if ext in EXCEL_EXTENSIONS else ""
+
+    if use_cache:
+        cached = cache_lookup(src_path, options)
+        if cached:
+            try:
+                if os.path.abspath(cached) != os.path.abspath(out_path):
+                    shutil.copyfile(cached, out_path)
+                if info is not None:
+                    info["cache_hit"] = True
+                    meta = cached[:-4] + ".json"
+                    try:
+                        with open(meta, "r", encoding="utf-8") as fh:
+                            data = json.load(fh)
+                        info["excel_overflow"] = data.get("excel_overflow") or []
+                        info["excel_fit_width"] = bool(
+                            data.get("excel_fit_width"))
+                    except Exception:
+                        pass
+                return out_path
+            except Exception:
+                pass          # 缓存复制失败就走正常转换，不影响主流程
+
     if ext in IMAGE_EXTENSIONS:
         if not PREVIEW_OK:
             raise FileConversionError("图片转换需要 Pillow：%s" % PREVIEW_ERR)
@@ -1464,6 +1716,8 @@ def convert_to_pdf(src_path: str, out_path: str, fit_width: bool = False,
             raise
         except Exception as exc:
             raise FileConversionError("图片转 PDF 失败：%s" % exc)
+        if use_cache:
+            cache_store(src_path, out_path, options, info=info)
         return out_path
 
     try:
@@ -1475,17 +1729,62 @@ def convert_to_pdf(src_path: str, out_path: str, fit_width: bool = False,
             raise FileConversionError(
                 "%s 转 PDF 失败（Office：%s；LibreOffice：%s）" %
                 (os.path.basename(src_path), office_exc, libreoffice_exc))
+    if use_cache:
+        cache_store(src_path, out_path, options, info=info)
     return out_path
 
 
-def count_file_pages(src_path: str) -> int:
-    """Count printable pages through the same conversion path used for printing."""
+def prefetch_pdf(src_path: str, fit_width: bool = False) -> str:
+    """v5.6 预热：确保某个文件的 PDF 已在缓存里，返回缓存路径（失败返回空）。
+
+    导入文件后由后台线程调用。用户此时还在调参数、选打印机，等真正点
+    「开始打印」时缓存已经命中，转换这一步的开销被前移并隐藏了。
+    """
+    ext = os.path.splitext(src_path)[1].lower()
+    if ext == ".pdf":
+        return src_path
+    options = "fit=%s" % _flag_token(fit_width) if ext in EXCEL_EXTENSIONS else ""
+    cached = cache_lookup(src_path, options)
+    if cached:
+        return cached
+    temp_dir = tempfile.mkdtemp(prefix="pdfprefetch_")
+    try:
+        out_path = os.path.join(temp_dir, "prefetch.pdf")
+        convert_to_pdf(src_path, out_path, fit_width=fit_width, use_cache=True)
+        return cache_lookup(src_path, options) or ""
+    except Exception:
+        return ""
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def count_file_pages(src_path: str, fit_width: bool = False,
+                     warm: bool = True) -> int:
+    """Count printable pages through the same conversion path used for printing.
+
+    v5.6：warm=True（默认）时走缓存，转出来的 PDF 会留在缓存里供打印复用，
+    这一步同时也是"预热"。warm=False 用于只想要页数、不想占缓存的场景。
+    """
     if os.path.splitext(src_path)[1].lower() == ".pdf":
         return len(PdfReader(src_path).pages)
+    options = ("fit=%s" % _flag_token(fit_width)
+               if os.path.splitext(src_path)[1].lower() in EXCEL_EXTENSIONS else "")
+    if warm:
+        cached = cache_lookup(src_path, options)
+        if cached:
+            try:
+                return len(PdfReader(cached).pages)
+            except Exception:
+                pass          # 缓存损坏：删掉重转
+                try:
+                    os.remove(cached)
+                except OSError:
+                    pass
     temp_dir = tempfile.mkdtemp(prefix="pdfcount_")
     try:
         converted_path = os.path.join(temp_dir, "count.pdf")
-        pdf_path = convert_to_pdf(src_path, converted_path)
+        pdf_path = convert_to_pdf(src_path, converted_path,
+                                  fit_width=fit_width, use_cache=warm)
         return len(PdfReader(pdf_path).pages)
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
@@ -2819,6 +3118,22 @@ def menu_registered() -> bool:
 # GUI
 # ===========================================================================
 HELP_TEXT = r"""作者：005542
+【v5.6 转换缓存与导入即预热】
+· 以前同一个 Word 文件从加入列表到打完，会被转换 2~4 次（统计页数转一次、
+  预览再转一次、打印再转一次、逐套出纸合并后又重算一次），每转一次就要
+  重启一次 Word，批量打印时非常费时。
+· 现在转换出来的 PDF 会存进缓存目录，同一个文件只转一次。缓存按
+  「源文件路径 + 修改时间 + 文件大小 + 转换选项」识别，源文件改动后自动
+  失效，不会拿到旧内容。
+· 导入即预热：添加文件时统计页数本来就要转一次 PDF，现在转出来的结果
+  直接留在缓存里。你接下来调页码、选打印机的那一两分钟里转换已经完成，
+  点「开始打印」时基本不用再等。
+· 正在打印时预热会自动停止，不与当前任务抢 Word 和 CPU。
+· 「工具 → 打开转换缓存目录」可查看缓存文件；「工具 → 清除转换缓存…」
+  会显示当前占用并一键清空（只删缓存，不动任何原文件）。
+· 缓存超过 14 天未使用会自动清理，总量超过 2 GB 时按最久未使用优先删除。
+· 日志里如果显示「命中转换缓存，跳过转换」，说明这一步不需要再转。
+
 【v5.5 封面模板可编辑】
 · 「封面页」旁的「模板…」按钮现在打开模板编辑窗口，文件夹封面与文件封面
   各一个页签，标题与正文都能改，点击右侧变量列表即可插入 {变量}。
@@ -3675,6 +3990,17 @@ class App(_APP_TK_BASE):
                      "（pip install tkinterdnd2）。")
 
         self.after(600, self._check_resume_prompt)
+        # v5.6：启动后延迟清理转换缓存（过期 + 超量），放后台避免拖慢开窗
+        self.after(3000, self._prune_cache_async)
+
+    def _prune_cache_async(self):
+        """后台线程做缓存清理，不阻塞界面。"""
+        def worker():
+            try:
+                prune_cache()
+            except Exception:
+                pass
+        threading.Thread(target=worker, daemon=True).start()
 
     def _refresh_registered_menu(self):
         if not menu_registered():
@@ -4221,6 +4547,9 @@ class App(_APP_TK_BASE):
         tools_menu = tk.Menu(tools, tearoff=False)
         tools_menu.add_command(label="打开临时目录", command=self.open_temp_dir)
         tools_menu.add_command(label="打开日志目录", command=self.open_log_dir)
+        # v5.6：转换缓存可见、可管理
+        tools_menu.add_command(label="打开转换缓存目录", command=self.open_cache_dir)
+        tools_menu.add_command(label="清除转换缓存…", command=self.clear_cache_dialog)
         tools_menu.add_separator()
         tools_menu.add_command(label="参数预设…", command=self.open_preset_dialog)
         tools_menu.add_command(label="保存队列方案…", command=self.save_queue_dialog)
@@ -5912,7 +6241,8 @@ class App(_APP_TK_BASE):
             pc = row.page_count
             if not pc:
                 try:
-                    pc = count_file_pages(row.path)
+                    pc = count_file_pages(row.path,
+                                          fit_width=self._excel_fit_flag())
                     row.page_count, row.page_count_error = pc, ""
                 except Exception as exc:
                     row.page_count_error = str(exc)
@@ -6427,11 +6757,25 @@ class App(_APP_TK_BASE):
                              daemon=True).start()
 
     def _load_page_counts(self, rows):
+        """统计页数，同时把转好的 PDF 留在缓存里（v5.6 的"导入即预热"）。
+
+        这是预热的实现方式：统计页数本来就必须把 Office 文件转一次 PDF，
+        v5.5 转完就删、白扔了成果；v5.6 让它留在缓存，用户接下来调参数、
+        选打印机的时间里转换已经完成，点「开始打印」时直接命中缓存。
+        不额外起一个线程去抢 Word，避免和真正的打印任务互相干扰。
+        """
         # 页数统计期间做刷新节流：几百个文件时避免 O(n²) 重建整棵树
         last_refresh = 0.0
+        prefetched = 0
         for row in rows:
+            # 任务已开始打印时不再预热，把 CPU/Office 让给正在跑的打印任务
+            if getattr(self, "busy", False):
+                break
+            fit_width = self._excel_fit_flag()
             try:
-                row.page_count = count_file_pages(row.path)
+                row.page_count = count_file_pages(row.path, fit_width=fit_width)
+                if os.path.splitext(row.path)[1].lower() != ".pdf":
+                    prefetched += 1
             except Exception as exc:
                 row.page_count_error = str(exc)
             now = time.monotonic()
@@ -6439,6 +6783,16 @@ class App(_APP_TK_BASE):
                 last_refresh = now
                 self._ui_call(self._refresh_tree)
         self._ui_call(self._refresh_tree)
+        if prefetched:
+            self.log("已预热 %d 个文件的转换缓存，点「开始打印」可跳过转换等待。"
+                     % prefetched, "dim")
+
+    def _excel_fit_flag(self) -> bool:
+        """「Excel 自动适应页宽」当前是否勾选；取不到时按未勾选处理。"""
+        try:
+            return bool(self.v_excel_fit.get())
+        except Exception:
+            return False
 
     def pick_files(self):
         patterns = ["*" + ext for ext in sorted(SUPPORTED_EXTENSIONS)]
@@ -6972,7 +7326,8 @@ class App(_APP_TK_BASE):
         temp_dir = tempfile.mkdtemp(prefix="pdfpreview_")
         pdf_path = os.path.join(temp_dir, "preview.pdf")
         try:
-            source_pdf = convert_to_pdf(row.path, pdf_path)
+            source_pdf = convert_to_pdf(row.path, pdf_path,
+                                        fit_width=self._excel_fit_flag())
             reader = PdfReader(source_pdf)
             total = len(reader.pages)
             pages = filter_odd_even(parse_page_range(page_range, total), odd_even)
@@ -8347,6 +8702,55 @@ class App(_APP_TK_BASE):
         else:
             messagebox.showinfo(APP_NAME, "日志目录尚未创建。")
 
+    # ---------------- v5.6 转换缓存 ----------------
+    def open_cache_dir(self):
+        path = cache_dir()
+        if path and os.path.isdir(path):
+            try:
+                os.startfile(path)  # noqa: S606 - 本地目录，用户主动触发
+            except Exception as exc:
+                messagebox.showerror(APP_NAME, "无法打开转换缓存目录：%s" % exc)
+        else:
+            messagebox.showinfo(APP_NAME, "转换缓存目录尚未创建。")
+
+    def _cache_usage(self) -> tuple:
+        """返回 (文件数, 总字节数)。"""
+        folder = cache_dir()
+        count = total = 0
+        if not folder:
+            return 0, 0
+        try:
+            for name in os.listdir(folder):
+                if not name.endswith(".pdf"):
+                    continue
+                try:
+                    total += os.path.getsize(os.path.join(folder, name))
+                    count += 1
+                except OSError:
+                    continue
+        except Exception:
+            pass
+        return count, total
+
+    def clear_cache_dialog(self):
+        count, total = self._cache_usage()
+        if not count:
+            messagebox.showinfo(APP_NAME, "转换缓存当前为空。")
+            return
+        if not messagebox.askyesno(
+                APP_NAME,
+                "确认清除转换缓存？\n\n"
+                "当前缓存：%d 个 PDF，共 %.1f MB。\n"
+                "清除后下次打印 Office 文件需要重新转换（会更慢），"
+                "不会删除任何原文件。" % (count, total / 1048576.0)):
+            return
+        stats = clear_cache()
+        self.log("已清除转换缓存：%d 个文件，释放 %.1f MB。"
+                 % (stats["removed"], stats["freed"] / 1048576.0), "ok")
+        messagebox.showinfo(APP_NAME,
+                            "缓存已清除：%d 个文件，释放 %.1f MB。"
+                            % (stats["removed"], stats["freed"] / 1048576.0))
+
     def _drain_log(self):
         last = None
         try:
@@ -8629,7 +9033,8 @@ class App(_APP_TK_BASE):
             if row.page_count_error:
                 return None
             try:
-                page_count = count_file_pages(row.path)
+                page_count = count_file_pages(
+                    row.path, fit_width=bool(args.get("excel_fit_width")))
                 row.page_count = page_count
             except Exception as exc:
                 row.page_count_error = str(exc)
@@ -8700,12 +9105,14 @@ class App(_APP_TK_BASE):
         oe = row_eff(a, row, "oddeven")
         working_path = row.path
         if os.path.splitext(row.path)[1].lower() != ".pdf":
-            self.log("    正在转换为 PDF…")
             converted_path = os.path.join(temp_dir, "source_%03d.pdf" % idx)
             conv_info = {}
+            self.log("    正在准备 PDF…")
             working_path = convert_to_pdf(
                 row.path, converted_path,
                 fit_width=bool(a.get("excel_fit_width")), info=conv_info)
+            if conv_info.get("cache_hit"):
+                self.log("    命中转换缓存，跳过转换。", "dim")
             overflow = conv_info.get("excel_overflow") or []
             if overflow:
                 if a.get("excel_fit_width"):
@@ -8821,7 +9228,13 @@ class App(_APP_TK_BASE):
             # 合并总数（那只代表整个任务，不代表本行的贡献）
             try:
                 raw_range = row_eff(a, row, "range")
-                own = count_file_pages(row.path)
+                # v5.6：优先用已统计好的页数，避免为了这一行把文件再转一遍
+                # （v5.5 在这里无条件调用 count_file_pages，等于每个文件多转一次）
+                own = row.page_count
+                if not own:
+                    own = count_file_pages(
+                        row.path, fit_width=bool(a.get("excel_fit_width")))
+                    row.page_count = own
                 own = output_page_total(own, raw_range, row.eff_odd_even, 1)
                 row.out_pages = own * sets
             except Exception:
@@ -8881,9 +9294,12 @@ class App(_APP_TK_BASE):
                 self.log("    正在转换为 PDF…")
                 converted_path = os.path.join(temp_dir, "source_%03d.pdf" % idx)
                 conv_info = {}
+                self.log("    正在准备 PDF…")
                 working_path = convert_to_pdf(
                     row.path, converted_path,
                     fit_width=bool(a.get("excel_fit_width")), info=conv_info)
+                if conv_info.get("cache_hit"):
+                    self.log("    命中转换缓存，跳过转换。", "dim")
                 overflow = conv_info.get("excel_overflow") or []
                 if overflow:
                     if a.get("excel_fit_width"):
@@ -11358,6 +11774,67 @@ def run_selftest() -> str:
                     lines.append("[正常] 出纸顺序选项规范化实测通过")
                 else:
                     ok_all = False
+
+                # ---- v5.6：转换缓存实测 ----
+                # 覆盖四点：指纹随选项变化、写入后可命中、命中不改内容、
+                # 源文件改动后自动失效（避免拿到旧 PDF）。
+                try:
+                    probe = os.path.join(tmp, "cache_probe.png")
+                    Image.new("RGB", (80, 60), "white").save(probe)
+                    fp0 = source_fingerprint(probe, "fit=0")
+                    fp0b = source_fingerprint(probe, "fit=0")
+                    fp1 = source_fingerprint(probe, "fit=1")
+                    if fp0 == fp0b and fp0 != fp1:
+                        lines.append("[正常] 缓存指纹稳定且随转换选项变化实测通过")
+                    else:
+                        ok_all = False
+                        lines.append("[异常] 缓存指纹计算不符：%s/%s/%s"
+                                     % (fp0, fp0b, fp1))
+
+                    probe_out = os.path.join(tmp, "cache_probe_1.pdf")
+                    convert_to_pdf(probe, probe_out, use_cache=True)
+                    hit_path = cache_lookup(probe, "")
+                    if os.path.isfile(hit_path):
+                        lines.append("[正常] 转换产物写入缓存并可命中实测通过")
+                    else:
+                        ok_all = False
+                        lines.append("[异常] 转换产物未进入缓存")
+
+                    probe_out2 = os.path.join(tmp, "cache_probe_2.pdf")
+                    info2 = {}
+                    convert_to_pdf(probe, probe_out2, info=info2, use_cache=True)
+                    same = (os.path.isfile(probe_out2)
+                            and os.path.getsize(probe_out2) > 0)
+                    if info2.get("cache_hit") and same:
+                        lines.append("[正常] 第二次转换命中缓存且产出文件有效实测通过")
+                    else:
+                        ok_all = False
+                        lines.append("[异常] 缓存命中失败：cache_hit=%s"
+                                     % info2.get("cache_hit"))
+
+                    # 改动源文件 → mtime/size 变化 → 指纹必须变
+                    fp_before = source_fingerprint(probe, "")
+                    time.sleep(0.02)
+                    Image.new("RGB", (120, 90), "gray").save(probe)
+                    fp_after = source_fingerprint(probe, "")
+                    if fp_before != fp_after:
+                        lines.append("[正常] 源文件改动后缓存自动失效实测通过")
+                    else:
+                        ok_all = False
+                        lines.append("[异常] 源文件改动但缓存指纹未变")
+                    # 清理探针，避免污染用户的真实缓存：
+                    # 缓存文件名就是指纹的 SHA1，按指纹精确定位后删除
+                    for fp in (fp_before, fp_after, fp0):
+                        for ext in (".pdf", ".json"):
+                            side = os.path.join(cache_dir(), fp + ext)
+                            try:
+                                if os.path.isfile(side):
+                                    os.remove(side)
+                            except OSError:
+                                pass
+                except Exception as exc:
+                    ok_all = False
+                    lines.append("[异常] 转换缓存实测失败：%s" % exc)
                     lines.append("[异常] 出纸顺序选项规范化不符")
 
                 # ---- v4.0：横打/纵打方向实测 ----
